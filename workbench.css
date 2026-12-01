@@ -1,0 +1,39 @@
+.workbench-header {
+  flex-wrap: wrap;
+  gap: 8px 18px;
+}
+
+.workbench-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.workbench-nav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  padding: 6px 11px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: #b7d1dc;
+  font-size: 13px;
+  font-weight: 650;
+  text-decoration: none;
+}
+
+.workbench-nav a:hover {
+  color: #a3f8e6;
+  border-color: #496875;
+}
+
+.workbench-nav a[aria-current="page"] {
+  color: #a3f8e6;
+  background: #194744;
+  border-color: #529789;
+}
+
+.workbench-nav a:focus-visible {
+  outline: 2px solid #a3f8e6;
+  outline-offset: 2px;
+}

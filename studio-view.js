@@ -1,0 +1,356 @@
+function createStudioView(canvas, onSelect) {
+  const { add, subtract, scale, dot, point, position, jointRange, closureTolerance } = RobotStudio;
+  const ctx = canvas.getContext('2d');
+  const colors = ['#63e8d4', '#9eb4ff', '#f6bc77', '#d2a4ff', '#8ac8ec', '#e6a9ba', '#a9dd81', '#f5dc85'];
+  const axes = ['#f3a198', '#94e5ac', '#92baff'];
+  const directions = [[1,0,0], [0,1,0], [0,0,1]];
+  const metal = '#111d29';
+  const camera = { yaw: 0.72, pitch: 0.5, zoom: 1, center: [0, 0, 100], radius: 230 };
+  let scene, workspace, drag, inspected = '', hitTargets = [];
+
+  function basis() {
+    const { yaw, pitch } = camera;
+    const a = Math.cos(yaw), b = Math.sin(yaw), c = Math.cos(pitch), d = Math.sin(pitch);
+    return { right: [a, b, 0], up: [-b*d, a*d, c], front: [b*c, -a*c, d] };
+  }
+
+  function draw() {
+    const { width, height } = canvas.getBoundingClientRect();
+    if (!scene || width === 0 || height === 0) return;
+    const ratio = Math.min(window.devicePixelRatio || 1, 2);
+    const pixelsWide = Math.round(width * ratio), pixelsHigh = Math.round(height * ratio);
+    if (canvas.width !== pixelsWide || canvas.height !== pixelsHigh) {
+      canvas.width = pixelsWide;
+      canvas.height = pixelsHigh;
+    }
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+    const { right, up, front } = basis();
+    const zoom = Math.min(width, height) * 0.42 * camera.zoom / camera.radius;
+    const project = p => {
+      const relative = subtract(p, camera.center);
+      return [width * 0.5 + dot(relative, right) * zoom, height * 0.5 - dot(relative, up) * zoom];
+    };
+
+    function line(a, b, color, size = 1, dashes = []) {
+      ctx.beginPath();
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = color;
+      ctx.lineWidth = size;
+      ctx.setLineDash(dashes);
+      ctx.moveTo(...a);
+      ctx.lineTo(...b);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    function circle(center, radius, fill, border) {
+      ctx.beginPath();
+      ctx.arc(...center, radius, 0, Math.PI * 2);
+      ctx.fillStyle = fill;
+      ctx.fill();
+      ctx.strokeStyle = border;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+
+    function label(value, [x, y], color = '#b0c4d4') {
+      ctx.font = '600 11px system-ui, sans-serif';
+      ctx.strokeStyle = '#0d1c27';
+      ctx.lineWidth = 3;
+      ctx.strokeText(value, x, y);
+      ctx.fillStyle = color;
+      ctx.fillText(value, x, y);
+    }
+
+    function tag(value, [x, y], selected) {
+      ctx.font = '600 11px system-ui, sans-serif';
+      const size = ctx.measureText(value).width + 12;
+      x = Math.max(4, Math.min(width - size - 4, x));
+      y = Math.max(14, Math.min(height - 6, y));
+      ctx.beginPath();
+      ctx.roundRect(x, y-13, size, 18, 4);
+      ctx.fillStyle = '#10202ded';
+      ctx.strokeStyle = selected ? '#dfbc7a' : '#39576b';
+      ctx.lineWidth = 1;
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = selected ? '#ffe2a4' : '#d7e6ed';
+      ctx.fillText(value, x+6, y);
+    }
+
+    function polygon(points, fill, stroke) {
+      ctx.beginPath();
+      points.forEach((p, i) => i === 0 ? ctx.moveTo(...p) : ctx.lineTo(...p));
+      ctx.closePath();
+      ctx.fillStyle = fill;
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = 1;
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    function plate(outline, below, tint) {
+      const top = outline.map(project);
+      const bottom = outline.map(p => project(add(p, below)));
+      polygon(bottom, '#07141db8', '#314656');
+      top.forEach((p,i)=>{
+        const next=(i+1)%outline.length;
+        polygon([p,top[next],bottom[next],bottom[i]], '#1a2c39', '#263e4e');
+      });
+      polygon(top, tint, '#5a7786');
+    }
+
+    function tube(start, end, color, radius, selected = false) {
+      const dx=end[0]-start[0],dy=end[1]-start[1],distance=Math.hypot(dx,dy);
+      if (distance < 0.5) return;
+      const normal=[-dy/distance,dx/distance];
+      const center=scale(add(start,end),0.5);
+      const side=scale(normal,radius);
+      const light=subtract(center,side),shade=add(center,side);
+      const surface=ctx.createLinearGradient(...light,...shade);
+      surface.addColorStop(0,'#b9d6e3');
+      surface.addColorStop(0.19,color);
+      surface.addColorStop(0.65,color);
+      surface.addColorStop(1,'#253b49');
+      line(start,end,selected?'#f1d38f':metal,radius*2+4);
+      line(start,end,surface,radius*2);
+      const shine=scale(normal,-radius*0.48);
+      line(add(start,shine),add(end,shine),'#eaffff6e',1);
+    }
+
+    function hub(at, color, type, selected) {
+      const [x,y]=at;
+      const surface=ctx.createRadialGradient(x-3,y-4,1,x,y,10);
+      surface.addColorStop(0,'#6b8596');
+      surface.addColorStop(0.65,'#304a5c');
+      surface.addColorStop(1,'#152736');
+      if (selected)circle(at,14,'#f7c96520','#ffda91');
+      if (type === 'P') {
+        ctx.beginPath();
+        ctx.roundRect(x-8,y-7,16,14,3);
+        ctx.fillStyle=surface;
+        ctx.strokeStyle=color;
+        ctx.lineWidth=1.6;
+        ctx.fill();
+        ctx.stroke();
+        line([x-4,y],[x+4,y],'#d6e8ee',1.8);
+      } else {
+        circle(at,8.5,surface,color);
+        circle(at,3,'#bdd0dc','#294050');
+      }
+    }
+
+    function arrow(start,end,color,size=1.7) {
+      line(start,end,color,size);
+      const delta=subtract(end,start),length=Math.hypot(...delta);
+      if (length<6) return;
+      const [dx,dy]=scale(delta,1/length);
+      const back=add(end,scale([dx,dy],-6));
+      polygon([end,add(back,scale([-dy,dx],3)),add(back,scale([dy,-dx],3))],color,color);
+    }
+
+    const extent=Math.max(camera.radius,240)+100;
+    const step=extent>600?100:50;
+    const range=Math.ceil(extent/step)*step;
+    for (let tick=-range;tick<=range;tick+=step) {
+      line(project([-range,tick,0]),project([range,tick,0]),tick===0?'#6c5764':'#2b4052');
+      line(project([tick,-range,0]),project([tick,range,0]),tick===0?'#456c67':'#2b4052');
+    }
+    ctx.font='600 11px system-ui, sans-serif';
+    const gridLabel=`XY 网格 · ${step} mm`;
+    label(gridLabel,[width-ctx.measureText(gridLabel).width-14,21]);
+
+    if (workspace?.kind === 'parallel-lift') {
+      const [low, high] = workspace.points.map(project);
+      line(low, high, '#78e4c580', 4, [4, 5]);
+      for (const end of [low, high]) circle(end, 4, '#122833', '#7ee8cb');
+    } else if (workspace?.kind === 'serial-samples') {
+      ctx.fillStyle = '#8ae8d25e';
+      ctx.beginPath();
+      for (const worldPoint of workspace.points) {
+        const [x, y] = project(worldPoint);
+        ctx.rect(x - 1, y - 1, 2, 2);
+      }
+      ctx.fill();
+    }
+
+    const platform=scene.platform;
+    const openLoop=platform&&platform.maximumError>closureTolerance;
+    const feet=platform?scene.chains.map(chain=>chain.segments[0].origin):[[0,0,0]];
+    feet.forEach(origin=>{
+      const radius=platform?20:31;
+      const rim=Array.from({length:18},(_,i)=>add(origin,[radius*Math.cos(i*Math.PI/9),radius*Math.sin(i*Math.PI/9),0]));
+      plate(rim,[0,0,-10],'#263b49');
+    });
+    const links=scene.chains.flatMap((chain, group)=>chain.segments.map((segment,index)=>{
+      return {
+        ...segment, group, index,
+        key:`${platform?group:'wrist'}:${index}`,
+        label:platform?`B${group+1} · J${index+1}`:`J${index+1}`,
+        depth:dot(scale(add(segment.end,segment.origin),0.5),front),
+        color:colors[group%colors.length]
+      };
+    }));
+    function drawLink(segment) {
+      const start=project(segment.origin), moving=project(segment.actuator), end=project(segment.end);
+      const selected=segment.key===inspected;
+      if(selected){
+        const tail=project(add(segment.origin,scale(segment.axis,-33)));
+        const tip=project(add(segment.origin,scale(segment.axis,51)));
+        line(tail,tip,'#ffe0a0',1.6,[4,4]);
+        arrow(project(segment.origin),tip,'#f9d586');
+      }
+      if(segment.type==='P'){
+        const travel=jointRange(segment);
+        const low=project(add(segment.origin,scale(segment.axis,-travel)));
+        const high=project(add(segment.origin,scale(segment.axis,travel)));
+        line(low,high,'#738fa080',platform?4:2);
+        line(start,moving,'#aec3d4',2);
+        circle(start,3,'#142835','#718fa0');
+      }
+      tube(moving,end,segment.color,6,selected);
+      hub(moving,segment.color,segment.type,selected);
+    }
+    const layers=links.map(segment=>({ depth:segment.depth, draw:()=>drawLink(segment) }));
+    if (platform&&!openLoop) {
+      const normal=platform.matrix.slice(0,3).map(row=>row[2]);
+      layers.push({ depth:dot(position(platform.matrix),front),
+        draw:()=>plate(platform.outline,scale(normal,-8),'#284a52') });
+    }
+    layers.sort((a,b)=>a.depth-b.depth).forEach(layer=>layer.draw());
+    if (openLoop) {
+      platform.outline.forEach((p,i)=>
+        line(project(p),project(platform.outline[(i+1)%platform.outline.length]),'#e6b39e',1.6,[4,4]));
+    }
+    hitTargets=links.flatMap(segment=>{
+      const origin={key:segment.key,at:project(segment.origin),depth:segment.depth};
+      return segment.type==='P'?[origin,{...origin,at:project(segment.actuator)}]:[origin];
+    });
+
+    if (platform) {
+      platform.attached.forEach((p,index)=>{
+        const target=project(p),actual=project(platform.endpoints[index]);
+        if(platform.errors[index]>closureTolerance){
+          line(target,actual,'#ffad96',2,[4,4]);
+          circle(actual,4,'#f9ae96','#492c26');
+          if (platform.errors[index] === platform.maximumError) {
+            label(`${platform.maximumError.toFixed(2)} mm`,add(scale(add(target,actual),0.5),[8,-6]),'#ffba9e');
+          }
+        }
+        circle(target,4,'#112433',platform.errors[index]>closureTolerance?'#f9ac98':'#9ce8d7');
+      });
+    }
+
+    const tool=position(scene.matrix),tip=project(tool);
+    const frameLength=Math.max(38,42/zoom);
+    circle(tip,7,'#142836','#b7d0dc');
+    const reference=platform&&(openLoop||!platform.fullOrientation);
+    if (!reference) directions.forEach((axis,index)=>{
+      const end=project(point(scene.matrix,scale(axis,frameLength)));
+      arrow(tip,end,axes[index],2.3);
+      const offset=[end[0]+4,end[1]-4];
+      if(Math.hypot(...subtract(end,tip))>8)label('XYZ'[index],offset,axes[index]);
+    });
+    circle(tip,3,'#ecffff','#31536a');
+    const toolLabel=platform?(openLoop?'参考平台中心':'平台中心'):'末端';
+    tag(toolLabel,[tip[0]+9,tip[1]+21],false);
+    const placed=[];
+    for(const segment of [...links].sort((a,b)=>Number(b.key===inspected)-Number(a.key===inspected))){
+      const at=project(segment.origin);
+      if(placed.some(p=>Math.hypot(...subtract(p,at))<27))continue;
+      placed.push(at);
+      tag(segment.label,[at[0]+10,at[1]+4],segment.key===inspected);
+    }
+
+    const compass = [49, height - 38];
+    directions.forEach((axis, index) => {
+      const end = [compass[0] + dot(axis, right) * 23, compass[1] - dot(axis, up) * 23];
+      line(compass, end, axes[index], 1.6);
+      label('XYZ'[index], [end[0] + 3, end[1] + 4], axes[index]);
+    });
+    label('世界坐标', [19, height - 12]);
+  }
+
+  function fit() {
+    if (!scene) return;
+    const points = scene.chains.flatMap(chain => chain.segments.flatMap(s => [s.origin, s.actuator, s.end]));
+    for (const {segments} of scene.chains) {
+      for (const segment of segments) {
+        if (segment.type !== 'P') continue;
+        for (const side of [-1,1]) points.push(add(segment.origin,scale(segment.axis,side*jointRange(segment))));
+      }
+    }
+    if (scene.platform) points.push(...scene.platform.outline);
+    if (workspace) points.push(...workspace.points);
+    const ranges = [0, 1, 2].map(i => [Math.min(...points.map(p => p[i])), Math.max(...points.map(p => p[i]))]);
+    camera.center = ranges.map(([low, high]) => (low + high) / 2);
+    camera.radius = Math.max(135, Math.hypot(...ranges.map(([low, high]) => high - low)) * 0.57);
+    camera.zoom = 1;
+    draw();
+  }
+
+  function update(result, shouldFit = false, selection = '', reachable = null) {
+    scene = result;
+    workspace = reachable;
+    inspected = selection;
+    if (shouldFit) fit();
+    else draw();
+  }
+
+  function orient(view) {
+    if (view === 'fit') { fit(); return; }
+    [camera.yaw, camera.pitch] = {
+      iso: [0.72, 0.5], front: [0, 0], top: [0, Math.PI / 2]
+    }[view];
+    draw();
+  }
+
+  canvas.addEventListener('pointerdown', event => {
+    if (!event.isPrimary || event.button !== 0) return;
+    canvas.setPointerCapture(event.pointerId);
+    drag = { start:[event.clientX,event.clientY], last:[event.clientX,event.clientY], moving:false };
+  });
+  canvas.addEventListener('pointermove', event => {
+    if (!drag || !event.isPrimary) return;
+    const current=[event.clientX,event.clientY];
+    if(!drag.moving && Math.hypot(...subtract(current,drag.start))<5)return;
+    drag.moving=true;
+    const [dx,dy]=subtract(current,drag.last);
+    camera.yaw+=dx*0.009;
+    camera.pitch=Math.max(-1.5,Math.min(1.57,camera.pitch+dy*0.009));
+    drag.last=current;
+    draw();
+  });
+  canvas.addEventListener('pointerup', event => {
+    if (!drag || !event.isPrimary || drag.moving) return;
+    const bounds=canvas.getBoundingClientRect();
+    const target=[event.clientX-bounds.left,event.clientY-bounds.top];
+    const hits=hitTargets.map(hit=>({
+      ...hit,distance:Math.hypot(...subtract(hit.at,target))
+    })).filter(hit=>hit.distance<17).sort((a,b)=>a.distance-b.distance || b.depth-a.depth);
+    onSelect(hits[0]?.key??'');
+  });
+  canvas.addEventListener('lostpointercapture', () => drag = undefined);
+  function zoomBy(factor) {
+    const zoom = Math.max(0.35, Math.min(4, camera.zoom * factor));
+    if (zoom === camera.zoom) return;
+    camera.zoom = zoom;
+    draw();
+  }
+  canvas.addEventListener('wheel', event => {
+    event.preventDefault();
+    zoomBy(Math.exp(-event.deltaY * 0.001));
+  }, { passive: false });
+  canvas.addEventListener('keydown', event => {
+    const directions = { ArrowLeft: [-1,0], ArrowRight: [1,0], ArrowUp: [0,1], ArrowDown: [0,-1] };
+    const direction = directions[event.key];
+    if (!direction) return;
+    event.preventDefault();
+    camera.yaw += direction[0] * 0.13;
+    camera.pitch = Math.max(-1.5, Math.min(1.57, camera.pitch + direction[1] * 0.13));
+    draw();
+  });
+  new ResizeObserver(draw).observe(canvas);
+  return { update, orient, zoomBy };
+}

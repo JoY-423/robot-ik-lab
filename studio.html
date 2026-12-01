@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101d27">
+  <meta name="description" content="配置串联或并联机构，查看三维可达空间、闭环误差和末端位姿。">
+  <title>RoboLab 2.0 · 三维机构工作台</title>
+  <link rel="stylesheet" href="studio.css">
+  <link rel="stylesheet" href="workbench.css">
+  <script src="ik-core.js" defer></script>
+  <script src="studio-core.js" defer></script>
+  <script src="studio-view.js" defer></script>
+  <script src="studio.js" defer></script>
+</head>
+<body>
+  <main class="shell">
+    <header class="masthead workbench-header">
+      <div class="identity"><span class="mark" aria-hidden="true"></span>RoboLab 2.0</div>
+      <nav class="workbench-nav" aria-label="工作台">
+        <a href="studio.html" aria-current="page">三维机构工作台</a>
+        <a href="index.html">轨迹验证台</a>
+      </nav>
+    </header>
+
+    <div class="intro">
+      <h1>三维机构工作台</h1>
+    </div>
+
+    <div class="studio-grid">
+      <section class="panel config" aria-labelledby="config-title">
+        <div class="panel-head"><h2 id="config-title">机构配置</h2><button type="button" id="zero">归零</button></div>
+        <div class="topologies" role="group" aria-label="机构类型">
+          <button type="button" data-topology="serial" aria-pressed="true">串联</button>
+          <button type="button" data-topology="parallel" aria-pressed="false">并联</button>
+        </div>
+        <div id="configuration"></div>
+        <p id="joint-budget" class="budget" aria-live="polite"></p>
+        <div id="joint-groups"></div>
+      </section>
+
+      <figure class="panel viewport" aria-labelledby="view-title">
+        <div class="panel-head view-head">
+          <h2 id="view-title">三维视图</h2>
+          <div class="view-tools" role="group" aria-label="相机视角">
+            <button type="button" id="workspace-toggle" aria-pressed="false">可达空间</button>
+            <button type="button" data-view="iso">轴测</button>
+            <button type="button" data-view="front">正视</button>
+            <button type="button" data-view="top">俯视</button>
+            <button type="button" data-zoom="0.8" aria-label="缩小视图">−</button>
+            <button type="button" data-zoom="1.25" aria-label="放大视图">＋</button>
+            <button type="button" data-view="fit">适应</button>
+          </div>
+        </div>
+        <canvas id="robot-view" tabindex="0" role="img" aria-describedby="view-help" aria-label="可交互三维机械臂及坐标系"></canvas>
+        <p id="workspace-summary" class="workspace-summary" hidden></p>
+        <div class="inspect-bar">
+          <label for="joint-inspect">检查关节</label>
+          <select id="joint-inspect"><option value="">整机</option></select>
+          <span class="view-legend"><i></i>R 转动 <b></b>P 移动</span>
+        </div>
+        <dl id="joint-inspector" class="joint-inspector" hidden>
+          <div><dt>本地轴与关节量</dt><dd id="inspection-motion"></dd></div>
+          <div><dt>关节原点 · mm</dt><dd id="inspection-origin"></dd></div>
+          <div><dt>世界坐标轴向</dt><dd id="inspection-axis"></dd></div>
+        </dl>
+        <figcaption id="view-help">点击关节查看数据。拖动或按方向键旋转，用 −／＋ 或滚轮缩放。</figcaption>
+      </figure>
+
+      <aside class="panel result" aria-labelledby="result-title">
+        <div class="panel-head"><h2 id="result-title">末端位姿</h2><span id="model-name"></span></div>
+        <div class="pose-frame">基座坐标系</div>
+        <div id="pose-status" class="pose-status" role="status"></div>
+        <div class="coordinates" aria-label="末端位置">
+          <div><span>X <small>mm</small></span><strong id="position-x">—</strong></div>
+          <div><span>Y <small>mm</small></span><strong id="position-y">—</strong></div>
+          <div><span>Z <small>mm</small></span><strong id="position-z">—</strong></div>
+        </div>
+        <p class="reading-title">姿态 · ZYX 欧拉角</p>
+        <div class="coordinates attitude" aria-label="末端姿态">
+          <div><span>偏航 Z</span><strong id="angle-z">—</strong></div>
+          <div><span>俯仰 Y</span><strong id="angle-y">—</strong></div>
+          <div><span>滚转 X</span><strong id="angle-x">—</strong></div>
+        </div>
+        <p id="singular-note" class="hint" hidden>此姿态处的 ZYX 欧拉角不唯一，以矩阵为准。</p>
+        <div id="closure" class="closure" hidden>
+          <h3>闭环误差 <output id="closure-error"></output></h3>
+          <details><summary>各支链接点误差</summary><div id="closure-legs"></div></details>
+        </div>
+        <details class="matrix">
+          <summary>查看变换矩阵</summary>
+          <p id="matrix-note" class="hint" hidden></p>
+          <table id="matrix-table" aria-label="末端齐次变换矩阵"><tbody id="pose-matrix"></tbody></table>
+        </details>
+        <div class="exports" aria-label="导出">
+          <button type="button" id="export-pose">导出报告 JSON</button>
+          <button type="button" id="export-workspace">工作空间 CSV</button>
+        </div>
+        <p id="export-status" class="hint" role="status"></p>
+      </aside>
+    </div>
+
+    <details class="panel model-note">
+      <summary>模型与计算口径</summary>
+      <p><strong>串联</strong>逐关节相乘局部变换。R 绕本地轴转动，P 沿本地轴移动，界面用毫米和角度显示。</p>
+      <p><strong>并联</strong>通过被动球接头连接刚性平台。接点最大误差超过 0.05 mm 时，虚线平台仅表示拟合参考。两处接点只能确定连线，绕连线的转角欠定。</p>
+      <p><strong>可达空间</strong>串联按转动 ±180°、移动 ±100 mm 采样。并联只计算各支链首关节为 P/Z 时的同步升降区间，其余关节保持当前值。结果只含几何运动学，未校验碰撞。</p>
+    </details>
+  </main>
+</body>
+</html>
