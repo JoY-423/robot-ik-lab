@@ -91,6 +91,11 @@ const RobotStudio = (() => {
     return vectors.map(row => row[best]);
   }
 
+  function spansPlane(axis, offsets) {
+    const span = norm(axis);
+    return span > 1e-8 && offsets.some(offset => norm(cross(axis, offset)) > span * 1e-6);
+  }
+
   function alignRigid(mounts, endpoints) {
     const center = centroid(mounts);
     const destination = centroid(endpoints);
@@ -107,10 +112,12 @@ const RobotStudio = (() => {
     }
     const [first, second] = pair;
     const chord = subtract(endpoints[second], endpoints[first]);
-    const fullOrientation = span > 1e-8 && endpoints.some(p =>
-      norm(cross(chord, subtract(p, endpoints[first]))) > span * 1e-6);
+    const endpointsSpanPlane = spansPlane(chord, endpoints.map(p => subtract(p, endpoints[first])));
+    const sourceAxis = source.reduce((longest, offset) =>
+      dot(offset, offset) > dot(longest, longest) ? offset : longest);
+    const fullOrientation = endpointsSpanPlane && spansPlane(sourceAxis, source);
     let q;
-    if (fullOrientation) {
+    if (endpointsSpanPlane) {
       // Horn's quaternion solution to the rigid least-squares point alignment.
       const covariance = Array.from({ length: 3 }, (_, i) =>
         Array.from({ length: 3 }, (_, j) => source.reduce((sum, p, k) => sum + p[i] * observed[k][j], 0)));

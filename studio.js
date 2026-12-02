@@ -11,8 +11,20 @@
     ] },
     parallel: { topology: 'parallel', branches: [makeLeg(20), makeLeg(20), makeLeg(20)], wrist: [] }
   };
-  let model = configurations.serial, inspected = '', workspaceVisible = false;
-  let workspaceKey, cachedWorkspace, currentReport;
+  const mechanisms = {
+    delta: {
+      name: 'Delta', labels: ['主动臂 1', '主动臂 2', '主动臂 3'],
+      units: ['°', '°', '°'], ranges: Array(3).fill(DeltaRobot.geometry.angleRange),
+      home: DeltaRobot.geometry.homeAngles, values: DeltaRobot.geometry.homeAngles.slice()
+    },
+    stewart: {
+      name: 'Stewart', labels: ['X', 'Y', 'Z', '滚转 X', '俯仰 Y', '偏航 Z'],
+      units: [' mm', ' mm', ' mm', '°', '°', '°'], ranges: StewartRobot.poseRanges,
+      home: StewartRobot.homePose, values: StewartRobot.homePose.slice()
+    }
+  };
+  let topology = 'serial', model = configurations.serial, inspected = '', workspaceVisible = true;
+  let workspaceKey, cachedWorkspace, currentReport, referencePosition;
   const view = createStudioView($('robot-view'), inspectJoint);
   const config = $('configuration');
   const groups = $('joint-groups');
@@ -23,6 +35,16 @@
   const liftReadout = lift => model.branches.every(leg => leg[0].value === lift) ? `${lift} mm` : '未同步';
 
   function getWorkspace() {
+    const mechanism = mechanisms[topology];
+    if (mechanism) {
+      const key = topology === 'delta' ? topology : JSON.stringify([topology, ...mechanism.values.slice(3)]);
+      if (key !== workspaceKey) {
+        cachedWorkspace = topology === 'delta'
+          ? DeltaRobot.workspace() : { ...StewartRobot.workspace(mechanism.values), kind: 'stewart-samples' };
+        workspaceKey = key;
+      }
+      return cachedWorkspace;
+    }
     const key = JSON.stringify(model.topology === 'serial'
       ? model.wrist.map(({ type, axis, length }) => [type, axis, length])
       : model.branches.map(leg => leg.map(({ type, axis, value }, index) => [type, axis, index === 0 ? 0 : value])));
@@ -38,9 +60,23 @@
     if (space.kind === 'empty') return '当前配置同步升降时无法闭环，可调整支链配置。';
     if (space.kind === 'parallel-lift') {
       const [low, high] = space.points;
-      return `平台中心 Z ${format(low[2], 1)} 至 ${format(high[2], 1)} mm · 其余关节固定`;
+      return `虚线为同步行程 · 平台中心 Z ${format(low[2], 1)} 至 ${format(high[2], 1)} mm · 其余关节固定`;
     }
-    return `${space.points.length} 个末端位置采样点 · 按设定的关节行程`;
+    if (!space.points.length) return '在当前姿态和支链行程条件下，采样未找到可达位置。';
+    const basis = {
+      'delta-samples': '三个主动臂角度采样，动平台姿态固定',
+      'stewart-samples': '固定当前姿态，按六支链行程筛选',
+      'serial-samples': '按关节行程采样'
+    };
+    return `${space.points.length} 个可达位置样本 · ${basis[space.kind]} · 蓝至绿表示 Z 由低到高`;
+  }
+
+  function visibleWorkspace() {
+    const space = workspaceVisible ? getWorkspace() : null;
+    const summary = $('workspace-summary');
+    summary.hidden = !space;
+    if (space) summary.textContent = workspaceDescription(space);
+    return space;
   }
 
   function download(name, payload, type) {
@@ -71,10 +107,29 @@
   }
 
   function renderConfiguration(preserveGroups = true) {
+    document.querySelectorAll('[data-topology]').forEach(button =>
+      button.setAttribute('aria-pressed', button.dataset.topology === topology));
+    const mechanism = mechanisms[topology];
+    $('inspect-bar').hidden = Boolean(mechanism);
+    $('view-help').textContent = (mechanism ? '' : '点击关节查看数据。') +
+      '拖动或按方向键旋转，用 −／＋ 或滚轮缩放。';
+    if (mechanism) {
+      $('joint-budget').textContent = topology === 'delta'
+        ? '三轴平移 · 动平台朝向固定'
+        : `六轴位姿 · 支链长度 ${StewartRobot.stroke.join('–')} mm`;
+      groups.replaceChildren();
+      config.innerHTML = `<div class="mechanism-controls">${mechanism.labels.map((label, index) => {
+        const [min, max] = mechanism.ranges[index], value = mechanism.values[index];
+        const unit = mechanism.units[index];
+        return `<label class="slider"><span>${label}</span>
+          <input type="range" data-mechanism-index="${index}" min="${min}" max="${max}" value="${value}"
+            aria-label="${label}${unit.trim() === 'mm' ? ' 毫米' : ' 角度'}">
+          <output>${value}${unit}</output></label>`;
+      }).join('')}</div>`;
+      return;
+    }
     const open = preserveGroups ? [...groups.querySelectorAll('details[open]')].map(el => el.dataset.group) : [];
     const spare = maximumJoints - countJoints();
-    document.querySelectorAll('[data-topology]').forEach(button =>
-      button.setAttribute('aria-pressed', button.dataset.topology === model.topology));
     $('joint-budget').textContent = `活动关节 ${countJoints()} / ${maximumJoints}`;
     config.innerHTML = model.topology === 'serial'
       ? countSelect('arm-count', '关节数', model.wrist.length, 1, maximumJoints, 'joint-count', 'wrist')
@@ -127,7 +182,104 @@
     </div>`;
   }
 
+  function showMatrix(matrix, note) {
+    $('matrix-table').hidden = !matrix;
+    $('matrix-note').hidden = Boolean(matrix);
+    $('matrix-note').textContent = note;
+    if (matrix) $('pose-matrix').innerHTML = matrix.map(row =>
+      `<tr>${row.map(value => `<td>${format(value, 3)}</td>`).join('')}</tr>`).join('');
+  }
+
+  function comparisonPosition() {
+    return currentReport.poseStatus === 'valid' ? currentReport.positionMm : null;
+  }
+
+  function renderPositionComparison() {
+    const position = comparisonPosition();
+    const hasReference = Boolean(referencePosition);
+    const showDelta = Boolean(position && referencePosition);
+    const record = $('record-position');
+    record.disabled = !position;
+    record.textContent = hasReference ? '更新对照点' : '记录当前位置';
+    $('clear-position').hidden = !hasReference;
+    $('position-delta').hidden = !showDelta;
+
+    const note = $('reference-note');
+    const text = !position ? '有效位姿可用于位置对照。' : hasReference
+      ? `对照点 (${referencePosition.map(value => format(value)).join(', ')}) mm` : '';
+    if (note.textContent !== text) note.textContent = text;
+    note.hidden = !text;
+    if (!showDelta) return;
+
+    const displacement = position.map((value, index) => value - referencePosition[index]);
+    ['x', 'y', 'z'].forEach((axis, index) => {
+      const value = format(displacement[index]);
+      $(`delta-${axis}`).textContent = Number(value) > 0 ? `+${value}` : value;
+    });
+    $('delta-distance').textContent = format(Math.hypot(...displacement));
+  }
+
+  function renderMechanism(mechanism, fit) {
+    const isDelta = topology === 'delta';
+    const solver = isDelta ? DeltaRobot : StewartRobot;
+    const { values } = mechanism;
+    const result = solver.evaluate(values);
+    const valid = result.kind === 'valid';
+    const status = isDelta
+      ? (valid ? '闭环通过 · 动平台平移' : '当前臂角下无可闭合构型')
+      : (valid ? '六支链均在行程内' : '请求位姿超出支链行程');
+    $('result-title').textContent = '动平台位姿';
+    $('model-name').textContent = mechanism.name;
+    $('pose-status').textContent = status;
+    $('pose-status').dataset.state = valid ? 'valid' : 'approximate';
+    const center = valid ? result.center : null;
+    const angles = isDelta ? [0, 0, 0] : values.slice(3).reverse();
+    const matrix = center ? IK.I() : null;
+    ['x', 'y', 'z'].forEach((axis, index) =>
+      $(`position-${axis}`).textContent = center ? format(center[index]) : '—');
+    ['z', 'y', 'x'].forEach((axis, index) =>
+      $(`angle-${axis}`).textContent = valid ? `${format(angles[index], 1)}°` : '—');
+    if (matrix) center.forEach((value, index) => {
+      matrix[index][3] = value;
+      if (result.rotation) matrix[index].splice(0, 3, ...result.rotation[index]);
+    });
+    showMatrix(matrix, status);
+    $('singular-note').hidden = true;
+    $('joint-inspector').hidden = true;
+    $('closure').hidden = false;
+    $('closure-label').textContent = isDelta ? '闭环误差' : '支链长度';
+    $('closure-summary').textContent = isDelta ? '查看三组拉杆误差' : '查看六支链长度';
+    const closure = $('closure-error');
+    closure.textContent = isDelta
+      ? (valid ? `最大 ${format(result.maxRodError, 3)} mm` : '无法闭合')
+      : `${result.legs.filter(leg => leg.withinStroke).length} / 6 在行程内`;
+    closure.dataset.warning = String(!valid);
+    $('closure-legs').innerHTML = result.legs.map((leg, index) => {
+      const warn = isDelta ? !valid : !leg.withinStroke;
+      const value = isDelta
+        ? (valid ? `${leg.rodErrors.map(error => format(Math.abs(error), 3)).join(' / ')} mm` : '—')
+        : `${format(leg.length, 1)} mm${warn ? ' · 超限' : ''}`;
+      return `<div class="leg-error" data-warning="${warn}"><span>支链 ${index + 1}</span><span>${value}</span></div>`;
+    }).join('');
+    currentReport = {
+      version: 'RoboLab 2.0', topology, poseStatus: result.kind, positionMm: center,
+      units: { position: 'mm', angle: 'degree' }, referenceFrame: 'base',
+      anglesZYXDeg: valid ? angles : null, transform: matrix,
+      ...(isDelta
+        ? { driveAnglesDeg: values.slice(), rodLengthMm: solver.geometry.rodLength,
+          maxRodErrorMm: result.maxRodError, rodsMm: result.legs.map(leg => leg.rodErrors) }
+        : { requestedPose: { positionMm: values.slice(0, 3), rollPitchYawDeg: values.slice(3) },
+          strokeMm: solver.stroke, legs: result.legs.map(({ length, withinStroke }) => ({ lengthMm: length, withinStroke })) })
+    };
+    renderPositionComparison();
+    view.update({ chains: [], mechanism: { ...result, topology } }, fit, '', visibleWorkspace());
+  }
+
   function renderPose(fit = false) {
+    if (mechanisms[topology]) {
+      renderMechanism(mechanisms[topology], fit);
+      return;
+    }
     const result = RobotStudio.evaluate(model);
     const { position, angles, singular } = RobotStudio.pose(result.matrix);
     const { platform } = result;
@@ -145,13 +297,12 @@
     ['z', 'y', 'x'].forEach((axis, index) =>
       $(`angle-${axis}`).textContent = state === 'valid' ? `${format(angles[index], 1)}°` : '—');
     $('singular-note').hidden = !singular || state !== 'valid';
-    $('matrix-table').hidden = state !== 'valid';
-    $('matrix-note').hidden = state === 'valid';
-    $('matrix-note').textContent = openLoop ? '接点误差超过 0.05 mm。' : '接点不足，不能唯一确定平台姿态。';
-    if (state === 'valid') $('pose-matrix').innerHTML = result.matrix.map(row =>
-      `<tr>${row.map(value => `<td>${format(value, 3)}</td>`).join('')}</tr>`).join('');
+    showMatrix(state === 'valid' ? result.matrix : null,
+      openLoop ? '接点误差超过 0.05 mm。' : '接点不足，不能唯一确定平台姿态。');
     $('closure').hidden = !platform;
     if (platform) {
+      $('closure-label').textContent = '闭环误差';
+      $('closure-summary').textContent = '各支链接点误差';
       $('closure-error').textContent = `最大 ${format(platform.maximumError, 3)} mm`;
       $('closure-error').dataset.warning = String(Boolean(openLoop));
       $('closure-legs').innerHTML = platform.errors.map((error, index) =>
@@ -171,7 +322,9 @@
     currentReport = {
       version: 'RoboLab 2.0', topology: model.topology, poseStatus: state,
       units: { position: 'mm', angle: 'degree' }, referenceFrame: 'base',
-      configuration: platform ? { branches: model.branches } : { joints: model.wrist },
+      configuration: platform
+        ? { branches: model.branches.map(leg => leg.map(({ type, axis, value }) => ({ type, axis, value }))) }
+        : { joints: model.wrist },
       positionMm: openLoop ? null : position,
       anglesZYXDeg: state === 'valid' ? angles : null,
       eulerSingular: state === 'valid' ? singular : null,
@@ -181,10 +334,8 @@
         toleranceMm: closureTolerance, maximumMm: platform.maximumError, branchesMm: platform.errors
       } : null
     };
-    const space = workspaceVisible ? getWorkspace() : null;
-    $('workspace-summary').hidden = !space;
-    if (space) $('workspace-summary').textContent = workspaceDescription(space);
-    view.update(result, fit, inspected, space);
+    renderPositionComparison();
+    view.update(result, fit, inspected, visibleWorkspace());
   }
 
   function updateSlider(input, joint) {
@@ -244,9 +395,12 @@
   }
 
   document.querySelectorAll('[data-topology]').forEach(button => button.addEventListener('click', () => {
-    model = configurations[button.dataset.topology];
+    if (button.dataset.topology !== topology) referencePosition = null;
+    topology = button.dataset.topology;
+    if (configurations[topology]) model = configurations[topology];
     inspected = '';
     $('export-status').textContent = '';
+    $('closure-details').open = Boolean(mechanisms[topology]);
     renderConfiguration(false);
     renderPose(true);
   }));
@@ -261,6 +415,17 @@
   });
   $('export-pose').addEventListener('click', () => {
     download('RoboLab-位姿报告.json', JSON.stringify(currentReport, null, 2), 'application/json');
+  });
+  $('record-position').addEventListener('click', () => {
+    const position = comparisonPosition();
+    if (!position) return;
+    referencePosition = position.slice();
+    renderPositionComparison();
+  });
+  $('clear-position').addEventListener('click', () => {
+    referencePosition = null;
+    renderPositionComparison();
+    ($('record-position').disabled ? $('result-title') : $('record-position')).focus();
   });
   $('export-workspace').addEventListener('click', () => {
     const space = getWorkspace();
@@ -278,6 +443,15 @@
   groups.addEventListener('change', applyJointSettings);
   groups.addEventListener('input', applyJointValue);
   config.addEventListener('input', event => {
+    const mechanism = mechanisms[topology];
+    const index = event.target.dataset.mechanismIndex;
+    if (mechanism && index !== undefined) {
+      const value = Number(event.target.value);
+      mechanism.values[Number(index)] = value;
+      event.target.parentElement.querySelector('output').textContent = value + mechanism.units[index];
+      renderPose();
+      return;
+    }
     if (event.target.dataset.action !== 'lift') return;
     const lift = Number(event.target.value);
     model.branches.forEach((leg, index) => {
@@ -288,7 +462,9 @@
     renderPose();
   });
   $('zero').addEventListener('click', () => {
-    model.branches.flat().concat(model.wrist).forEach(joint => joint.value = 0);
+    const mechanism = mechanisms[topology];
+    if (mechanism) mechanism.values = mechanism.home.slice();
+    else model.branches.flat().concat(model.wrist).forEach(joint => joint.value = 0);
     renderConfiguration();
     renderPose(true);
   });

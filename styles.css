@@ -4,8 +4,7 @@
 
 .method-link{color:#a8c1ce;text-underline-offset:4px;font-size:12px}
 .top{margin-bottom:20px}
-.scenario-bar{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:11px 0 16px}
-.scenario-bar span{color:#a9c0cf;font-size:12px;flex-basis:100%}
+.scenario-bar{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:0 14px 12px}
 .scenario-bar button,.motion-actions button{background:#193146;border:1px solid #436078;color:#d5e8f1;border-radius:8px;padding:8px 10px;font-size:12px}
 .scenario-bar button[aria-pressed=true]{background:#164d50;border-color:#5fe4cb;color:#c6fff1}
 .scenario-bar button:hover,.motion-actions button:hover:not(:disabled){border-color:#77e6d4}
@@ -18,7 +17,9 @@
 .playback input{flex:1;min-width:0;accent-color:#ad96f0}
 .playback output{min-width:36px;text-align:right;font-size:12px;font-variant-numeric:tabular-nums;color:#c4d6e0}
 button:disabled,input:disabled{cursor:not-allowed;opacity:.55}
-.motion-report{margin-top:16px;padding-bottom:0}
+.trajectory-tools{border-top:1px solid #2f475b}
+.trajectory-tools>summary{padding:12px 14px;color:#b9d5e2;font-size:13px;cursor:pointer}
+.motion-report{padding:10px 14px 14px}
 .motion-report>strong{font-size:14px;color:#94eacd}
 .motion-report>strong:not([data-kind=ready]){color:#ffbc99}
 .motion-actions{display:flex;flex-wrap:wrap;gap:7px;margin:11px 0}
@@ -27,8 +28,17 @@ button:disabled,input:disabled{cursor:not-allowed;opacity:.55}
 .limit-row{margin:8px 0 0;padding:7px 9px;border:1px solid #355269;border-radius:8px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:7px}
 .limit-row legend,.limit-row label{font-size:11px;color:#b7cdd6}
 .limit-row input{width:100%;display:block;margin-top:4px;padding:6px 4px;color:#f5ffff;background:#102034;border:1px solid #3a556b;border-radius:5px}
-@media(max-width:1200px){.result .motion-report{grid-column:1/-1;border-top:1px solid #2d4357}}
 @media(max-width:760px){.method-link{font-size:11px}.scenario-bar{gap:6px}.scenario-bar button{padding:7px}.playback{padding-inline:12px}#stage{min-height:260px}}
+.branch-compare{width:100%;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums;text-align:right}
+.branch-compare th,.branch-compare td{padding:7px 4px;border-bottom:1px solid #294356}
+.branch-compare th:first-child{text-align:left}
+.branch-compare thead{color:#adbecd}
+.branch-compare button{border:1px solid #3a556b;border-radius:7px;background:#203348;color:#dae8ef;padding:5px 8px;white-space:nowrap}
+.branch-compare button[aria-pressed=true]{border-color:#63dacb;background:#155157;color:#a2ffee}
+.branch-compare td[data-kind=ready]{color:#94eacd}
+.branch-compare td[data-kind]:not([data-kind=ready]){color:#ffbc99}
+.calculation-link{display:inline-flex;align-items:center;min-height:36px;grid-column:1/-1;margin-top:8px;color:#9ce9dc;font-size:13px;text-underline-offset:4px}
+@media(max-width:1200px){.branch-compare{grid-column:1/-1}}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 
 .visual{background:#112333}
@@ -50,7 +60,11 @@ button:disabled,input:disabled{cursor:not-allowed;opacity:.55}
 .scene-x{color:#f3ab9d}
 .scene-y{color:#9ce4b2}
 .scene-z{color:#9cbbff}
-.scene-reach{fill:#5bdcc00e;stroke:#5fb7ad;stroke-dasharray:5 6;stroke-width:1;opacity:.8}
+.scene-reach{fill:none;stroke:#89a6b6;stroke-dasharray:5 6;stroke-width:1.2}
+.scene-reach-limited{fill:#84b8fa28}
+.scene-reach-curve,.scene-reach-samples{fill:none;stroke:#9dc4ff;stroke-width:2.3;stroke-linecap:round}
+.scene-reach-samples{opacity:.48}
+.reach-note{margin:0;padding:7px 14px 9px;font-size:11px;line-height:1.55;color:#b7cfe0}
 .scene-base{fill:#142937;stroke:#4f7585;stroke-width:2}
 .scene-base-rim{fill:none;stroke:#2e5162;stroke-width:1}
 .scene-link-shadow{stroke:#06141d;stroke-width:18;stroke-linecap:round}
@@ -76,5 +90,4 @@ button:disabled,input:disabled{cursor:not-allowed;opacity:.55}
 .calculation-details>summary,.result>details>summary{cursor:pointer;color:#b9d5e2;font-size:13px}
 .calculation-details .explain{margin-top:18px}
 #reachControl{white-space:nowrap}
-#reachControl[hidden]{display:none}
 #showReach{vertical-align:middle;accent-color:#70efda}

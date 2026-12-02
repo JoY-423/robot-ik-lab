@@ -42,6 +42,17 @@ const IK = (() => {
     return a.map(row=>row[n]);
   }
   const wrap=q=>Math.atan2(Math.sin(q),Math.cos(q));
+  const clamp=(value,min,max)=>Math.max(min,Math.min(max,value));
+  const exactTolerance=0.25;
+  const positionTolerance=0.01;
+  const degreesToRadians=Math.PI/180;
+  function equivalentAngle(angle,[min,max],reference=angle){
+    const turn=2*Math.PI,epsilon=1e-10;
+    const first=Math.ceil((min-angle-epsilon)/turn),last=Math.floor((max-angle+epsilon)/turn);
+    if(first>last)return undefined;
+    const winding=clamp(Math.round((reference-angle)/turn),first,last);
+    return clamp(angle+winding*turn,min,max);
+  }
   function analyticalTwoLink(model,target,branch){
     const [l1,l2]=model.lengths,[x,y]=target,r=Math.hypot(x,y),min=Math.abs(l1-l2),max=l1+l2;
     if(r>max+1e-8||r<min-1e-8)return {kind:'unreachable',method:'analytic',reason:'目标距离不满足 |L₁−L₂| ≤ r ≤ L₁+L₂',r,min,max,q:[0,0]};
@@ -51,8 +62,12 @@ const IK = (() => {
     const q1=Math.atan2(y,x)-Math.atan2(l2*Math.sin(q2),l1+l2*Math.cos(q2));
     return {kind:'solved',method:'analytic',q:[wrap(q1),q2],D,r,min,max,iterations:0};
   }
-  function iterate(model,target,seed){
-    const m=model.mode==='planar'?2:3;let q=seed.slice(0,model.count),best=null,firstDelta=null;
+  function iterate(model,target,seed,bounds){
+    const initial=seed.slice(0,model.count).map((angle,index)=>{
+      if(!bounds)return angle;
+      return equivalentAngle(angle,bounds[index])??clamp(wrap(angle),...bounds[index]);
+    });
+    const m=model.mode==='planar'?2:3;let q=initial,best=null,firstDelta=null;
     for(let iteration=0;iteration<220;iteration++){
       const fk=forward(model,q),error=target.slice(0,m).map((v,i)=>v-fk.position[i]);
       const residual=Math.hypot(...error);
@@ -64,13 +79,47 @@ const IK = (() => {
       const u=linearSolve(a,error);if(!u)break;
       const delta=Array.from({length:model.count},(_,i)=>u.reduce((sum,v,r)=>sum+j[r][i]*v,0));
       const size=Math.hypot(...delta),scale=size>0.38?0.38/size:1;
-      if(iteration===0)firstDelta=delta.map(v=>v*scale);
-      q=q.map((v,i)=>wrap(v+delta[i]*scale));
+      const next=q.map((v,i)=>bounds?clamp(v+delta[i]*scale,...bounds[i]):wrap(v+delta[i]*scale));
+      if(iteration===0)firstDelta=delta.map((v,i)=>bounds?next[i]-q[i]:v*scale);
+      if(bounds&&next.every((value,index)=>Math.abs(value-q[index])<1e-12))break;
+      q=next;
     }
-    return {...best,seed:seed.slice(0,model.count),firstDelta};
+    return {...best,seed:initial,firstDelta};
   }
-  function numerical(model,target,branch){
-    const m=model.mode==='planar'?2:3,base=Math.atan2(target[1],target[0]);
+  function selectExact(candidates,branch,anchor,continuing){
+    const exact=candidates.filter(candidate=>candidate.residual<exactTolerance);
+    const sign=branch==='a'?-1:1;
+    const preferred=exact.filter(candidate=>candidate.q.length<2||Math.sign(candidate.q[1])===sign);
+    const pool=!continuing&&preferred.length?preferred:exact;
+    const distance=candidate=>Math.hypot(...candidate.q.map((angle,index)=>angle-anchor[index]));
+    return pool.sort((a,b)=>(anchor?distance(a)-distance(b):0)||a.residual-b.residual)[0];
+  }
+  function excludedByAxes(model,target,length){
+    if(model.mode!=='spatial')return false;
+    const axis=model.axes[0];
+    if(!model.axes.slice(0,model.count).every(value=>value===axis))return false;
+    if(axis==='Z')return Math.abs(target[2])>positionTolerance;
+    if(axis==='Y')return Math.abs(target[1])>positionTolerance;
+    return Math.hypot(target[0]-length,target[1],target[2])>positionTolerance;
+  }
+  function numerical(model,target,branch,{start,reference,bounds}){
+    const m=model.mode==='planar'?2:3,r=Math.hypot(...target.slice(0,m));
+    const lengths=model.lengths.slice(0,model.count),max=lengths.reduce((a,b)=>a+b,0);
+    const min=Math.max(0,2*Math.max(...lengths)-max);
+    const anchor=reference??start;
+    const result={method:'numeric',r,min,max};
+    if(r>max+positionTolerance||r<min-positionTolerance||excludedByAxes(model,target,max)){
+      const q=anchor?.slice(0,model.count)??Array(model.count).fill(0);
+      return {...result,kind:'unreachable',q,seed:q.slice(),firstDelta:null,iterations:0,
+        reason:'目标不满足当前模型的必要几何条件，确定不可达'};
+    }
+    // A drag normally moves the target slightly. Continue from the last legal solution
+    // before trying other configurations that could jump to a different branch.
+    if(reference){
+      const continued=iterate(model,target,reference,bounds);
+      if(continued.residual<exactTolerance)return {...result,...continued,kind:'solved'};
+    }
+    const base=Math.atan2(target[1],target[0]);
     const sign=branch==='a'?-1:1;
     const patterns=[
       [base,sign*0.75,-sign*1.1,0.35,-0.45,0.2],
@@ -81,26 +130,34 @@ const IK = (() => {
     ];
     for(let k=0;k<8;k++)patterns.push(Array.from({length:6},(_,i)=>
       i===0?base+(k-3.5)*0.27:Math.sin((k+1)*(i+2)*2.39)*2.2));
-    const candidates=patterns.map(p=>iterate(model,target,p)).filter(Boolean);
-    const desired=branch==='a'?-1:1;
-    const exact=candidates.filter(c=>c.residual<0.25);
-    const preferred=exact.filter(c=>model.count<2||Math.sign(c.q[1])===desired);
-    const pool=preferred.length?preferred:exact.length?exact:candidates;
-    pool.sort((a,b)=>a.residual-b.residual);
-    const best=pool[0];
-    const r=Math.hypot(...target.slice(0,m)),lengths=model.lengths.slice(0,model.count);
-    const max=lengths.reduce((a,b)=>a+b,0),min=Math.max(0,2*Math.max(...lengths)-max);
-    let provenUnreachable=r>max+0.01||r<min-0.01;
-    if(model.count===1&&model.mode==='spatial'){
-      const l=lengths[0],axis=model.axes[0];
-      if(axis==='Z')provenUnreachable||=Math.abs(target[2])>0.01;
-      if(axis==='Y')provenUnreachable||=Math.abs(target[1])>0.01;
-      if(axis==='X')provenUnreachable||=Math.hypot(target[0]-l,target[1],target[2])>0.01;
+    if(start)patterns.unshift(start);
+    const bounded=bounds?patterns.map(seed=>iterate(model,target,seed,bounds)):[];
+    let best=selectExact(bounded,branch,anchor,Boolean(reference));
+    if(!best){
+      // An unconstrained solution still explains which limit blocks a trajectory.
+      const candidates=patterns.map(seed=>iterate(model,target,seed));
+      if(bounds){
+        const legal=candidates.flatMap(candidate=>{
+          const q=candidate.q.map((angle,index)=>equivalentAngle(angle,bounds[index],anchor?.[index]));
+          return q.includes(undefined)?[]:[{...candidate,q}];
+        });
+        best=selectExact(legal,branch,anchor,Boolean(reference));
+      }
+      best??=selectExact(candidates,branch,anchor,Boolean(reference))??
+        [...bounded,...candidates].sort((a,b)=>a.residual-b.residual)[0];
     }
-    return {kind:provenUnreachable?'unreachable':best.residual<0.25?'solved':'approximate',method:'numeric',q:best.q,seed:best.seed,firstDelta:best.firstDelta,iterations:best.iterations,r,min,max,residual:best.residual,reason:provenUnreachable?'目标不满足当前模型的必要几何条件，确定不可达':'本次数值迭代未找到满足误差阈值的解'};
+    return {...result,...best,kind:best.residual<exactTolerance?'solved':'approximate',
+      reason:'本次数值迭代未找到满足误差阈值的解'};
   }
-  function solve(model,target,branch){
-    const answer=model.mode==='planar'&&model.count===2?analyticalTwoLink(model,target,branch):numerical(model,target,branch);
+  // The trajectory UI supplies joint limits in degrees and seed angles in radians.
+  function solve(model,target,branch,{start,limits,reference}={}){
+    const bounds=limits?.slice(0,model.count).map(pair=>pair.map(value=>value*degreesToRadians));
+    const analytic=model.mode==='planar'&&model.count===2;
+    const answer=analytic?analyticalTwoLink(model,target,branch):numerical(model,target,branch,{start,reference,bounds});
+    if(analytic&&bounds&&answer.kind==='solved'){
+      const anchor=reference??start;
+      answer.q=answer.q.map((angle,index)=>equivalentAngle(angle,bounds[index],anchor?.[index])??angle);
+    }
     const fk=forward(model,answer.q),j=jacobian(model,fk);
     const m=model.mode==='planar'?2:3;
     answer.fk=fk;answer.jacobian=j;

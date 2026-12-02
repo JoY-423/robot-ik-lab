@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#101a29">
   <meta name="description" content="配置 1–6 轴机械臂，求解目标位置、检查关节限位并预演末端运动。">
-  <title>RoboLab 2.0 · 机器人逆运动学与轨迹验证</title>
+  <title>RoboLab 2.0 · 机器人逆运动学交互实验</title>
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="workbench.css">
   <script src="ik-core.js" defer></script>
@@ -18,75 +18,86 @@
     <div class="brand">RoboLab 2.0</div>
     <nav class="workbench-nav" aria-label="工作台">
       <a href="studio.html">三维机构工作台</a>
-      <a href="index.html" aria-current="page">轨迹验证台</a>
+      <a href="index.html" aria-current="page">逆运动学实验</a>
     </nav>
   </header>
-  <h1>机械臂<span>轨迹验证台</span></h1>
-  <p class="intro">从模拟工位的起始姿态出发，拖动目标点，检查逆解、正解回代和关节限位，再回放机械臂的运动。</p>
-  <nav class="scenario-bar" aria-label="仿真用例">
-    <span>取放工位示例</span>
-    <button type="button" data-scenario="normal" aria-pressed="true">01 正常取放</button>
-    <button type="button" data-scenario="limit" aria-pressed="false">02 关节超限</button>
-    <button type="button" data-scenario="far" aria-pressed="false">03 目标不可达</button>
-  </nav>
+  <h1>从目标位置，<span>一步步求关节角</span></h1>
+  <p class="intro">选平面或空间，拖动目标点，再切换解 A/B。看关节角、回代误差和变换矩阵如何一起变化。</p>
 
   <div class="workspace">
     <aside class="card controls" aria-label="机械臂参数">
       <h2>建立机械臂</h2>
-      <div class="field"><div class="eyebrow">01 / 运动空间</div><div class="segmented" id="modeButtons"><button type="button" data-mode="planar" class="active" aria-pressed="true">平面 XY</button><button type="button" data-mode="spatial" aria-pressed="false">空间 XYZ</button></div></div>
-      <div class="field"><label class="eyebrow" for="axisCount">02 / 关节轴数</label><div class="countrow"><input id="axisCount" type="range" min="1" max="6" step="1" value="2"><strong id="countValue">2 轴</strong></div><div class="rangeends"><span>1 轴</span><span>6 轴</span></div></div>
-      <div class="field"><div class="eyebrow">03 / 每轴参数</div><div id="jointControls"></div><p class="hint" id="jointHint">平面关节统一绕局部 Z 轴旋转。</p></div>
+      <div class="field"><div class="eyebrow">运动空间</div><div class="segmented" id="modeButtons"><button type="button" data-mode="planar" class="active" aria-pressed="true">平面 XY</button><button type="button" data-mode="spatial" aria-pressed="false">空间 XYZ</button></div></div>
+      <div class="field"><label class="eyebrow" for="axisCount">关节轴数</label><div class="countrow"><input id="axisCount" type="range" min="1" max="6" step="1" value="2"><strong id="countValue">2 轴</strong></div><div class="rangeends"><span>1 轴</span><span>6 轴</span></div></div>
+      <div class="field"><div class="eyebrow">每轴参数</div><div id="jointControls"></div><p class="hint" id="jointHint">平面关节统一绕局部 Z 轴旋转。</p></div>
     </aside>
 
     <section class="card visual" aria-label="机械臂图形和末端目标">
-      <div class="visualhead"><div><h2 id="viewTitle">平面机械臂</h2><p id="dragHint">拖动图中的目标点，可调整 X、Y。</p></div><div class="key"><span class="tipkey">实际末端</span><span class="pathkey">轨迹</span><span class="targetkey">目标</span><label id="reachControl"><input type="checkbox" id="showReach" checked> 几何可达范围</label></div></div>
+      <div class="visualhead"><div><h2 id="viewTitle">平面机械臂</h2><p id="dragHint">拖动图中的目标点，可调整 X、Y。</p></div><div class="key"><span class="tipkey">实际末端</span><span class="pathkey" id="pathKey" hidden>轨迹</span><span class="targetkey">目标</span><label id="reachControl"><input type="checkbox" id="showReach" aria-describedby="reachNote" checked> 可达范围</label></div></div>
       <svg id="stage" viewBox="0 0 680 520" role="img" aria-label="可交互机械臂示意图">
         <defs>
           <radialGradient id="pivot-metal" cx="32%" cy="22%"><stop offset="0" stop-color="#35566a"/><stop offset="1" stop-color="#102535"/></radialGradient>
         </defs>
+        <g id="reachLayer" aria-hidden="true"></g>
         <g id="scene"></g>
       </svg>
+      <p id="reachNote" class="reach-note"></p>
       <div class="statusbar"><span id="positionReadout">目标 (150, 125) mm</span><span id="tipReadout"></span><strong id="solveStatus">正在求解…</strong></div>
-      <div class="playback">
-        <button id="playMotion" class="primary-button" type="button">回放轨迹</button>
-        <input id="motionProgress" type="range" min="0" max="100" value="100" aria-label="轨迹回放进度">
-        <output id="progressReadout" for="motionProgress">100%</output>
-      </div>
+      <details class="trajectory-tools" id="motionPlayback">
+        <summary>轨迹验证与关节限位</summary>
+        <div class="scenario-bar" role="group" aria-label="取放工位示例">
+          <button type="button" data-scenario="normal" aria-pressed="true">正常取放</button>
+          <button type="button" data-scenario="limit" aria-pressed="false">关节超限</button>
+          <button type="button" data-scenario="far" aria-pressed="false">目标不可达</button>
+        </div>
+        <div class="playback">
+          <button id="playMotion" class="primary-button" type="button">回放轨迹</button>
+          <input id="motionProgress" type="range" min="0" max="100" value="100" aria-label="轨迹回放进度">
+          <output id="progressReadout" for="motionProgress">100%</output>
+        </div>
+        <div class="motion-report">
+          <strong id="motionStatus" role="status">正在检查…</strong>
+          <p id="motionDetail" class="hint"></p>
+          <div class="motion-actions">
+            <button id="pinStart" type="button">设为起点</button>
+            <button id="exportReport" type="button">导出报告</button>
+          </div>
+          <details class="limit-settings">
+            <summary>起点与关节限位</summary>
+            <p class="hint">调整这里的限位会同时更新图中的可达范围。</p>
+            <div id="jointLimits"></div>
+          </details>
+        </div>
+      </details>
     </section>
 
     <aside class="card result" aria-live="polite">
       <h2>目标与逆解</h2>
       <div class="coords" id="targetControls"></div>
-      <div class="field compact"><div class="eyebrow">切换解</div><div class="segmented" id="branchButtons"><button type="button" data-branch="a" class="active" aria-pressed="true">解 A</button><button type="button" data-branch="b" aria-pressed="false">解 B</button></div></div>
-      <details class="field compact"><summary>试验目标</summary><div class="presets"><button id="presetReachable" type="button">可达目标</button><button id="presetFar" type="button">超出臂长</button><button id="presetOrigin" type="button">原点</button></div></details>
+      <div class="field compact" id="branchPicker" hidden><div class="eyebrow">切换解</div><div class="segmented" id="branchButtons"><button type="button" data-branch="a" class="active" aria-pressed="true">解 A</button><button type="button" data-branch="b" aria-pressed="false">解 B</button></div></div>
+      <div class="field compact"><div class="eyebrow">试验目标</div><div class="presets"><button id="presetReachable" type="button">可达目标</button><button id="presetFar" type="button">超出臂长</button><button id="presetOrigin" type="button">原点</button></div></div>
+      <table class="branch-compare" id="branchCompare" aria-label="平面二轴逆解对照">
+        <thead><tr><th scope="col">肘形</th><th scope="col">q₁</th><th scope="col">q₂</th><th scope="col">回放</th></tr></thead>
+        <tbody>
+          <tr data-branch-row="a"><th scope="row"><button data-compare-branch="a" aria-pressed="true" type="button">解 A</button></th><td></td><td></td><td></td></tr>
+          <tr data-branch-row="b"><th scope="row"><button data-compare-branch="b" aria-pressed="false" type="button">解 B</button></th><td></td><td></td><td></td></tr>
+        </tbody>
+      </table>
       <div id="angles" class="angles"></div>
       <div id="residual" class="residual"></div>
-      <div class="field compact motion-report">
-        <div class="eyebrow">04 / 轨迹验证</div>
-        <strong id="motionStatus" role="status">正在检查…</strong>
-        <p id="motionDetail" class="hint"></p>
-        <div class="motion-actions">
-          <button id="pinStart" type="button">设为起点</button>
-          <button id="exportReport" type="button">导出报告</button>
-        </div>
-        <details class="limit-settings">
-          <summary>起点与关节限位</summary>
-          <p class="hint">角度单位 °，限位用于验证当前解与轨迹。</p>
-          <div id="jointLimits"></div>
-        </details>
-      </div>
+      <a class="calculation-link" id="showCalculations" href="#calculations">查看计算过程与矩阵</a>
     </aside>
   </div>
 
-  <details class="card calculation-details" id="calculations">
-    <summary>查看计算过程与矩阵</summary>
+  <details class="card calculation-details" id="calculations" open>
+    <summary>计算过程与矩阵</summary>
   <section class="explain">
-    <div class="sectiontitle"><div><div class="eyebrow">HOW THE INVERSE IS FOUND</div><h2>计算路径</h2></div><p id="methodLabel"></p></div>
+    <div class="sectiontitle"><h2>计算路径</h2><p id="methodLabel"></p></div>
     <div class="steps" id="steps"></div>
   </section>
 
   <section class="matrix-section">
-    <div class="sectiontitle"><div><div class="eyebrow">HOMOGENEOUS TRANSFORMS</div><h2>矩阵怎么相乘</h2></div><p>每个矩阵均为 4 × 4；数值显示到小数点后三位</p></div>
+    <div class="sectiontitle"><h2>矩阵怎么相乘</h2><p>每个齐次变换矩阵为 4 × 4，数值保留三位小数。</p></div>
     <div class="matrix-intro card"><div><strong>每节的局部变换</strong><div class="mathline">Aᵢ = R<sub>axisᵢ</sub>(qᵢ) · T<sub>x</sub>(Lᵢ)</div></div><div class="arrow">→</div><div><strong>逐节连乘</strong><div class="mathline">T₀ⁿ = A₁ A₂ ⋯ Aₙ</div></div><div class="arrow">→</div><div><strong>末端位置</strong><div class="mathline">p = [T₀ⁿ₍₁,₄₎, T₀ⁿ₍₂,₄₎, T₀ⁿ₍₃,₄₎]ᵀ</div></div></div>
     <div class="matrices"><div class="card finalmatrix"><div class="matrixhead"><h3 id="finalMatrixTitle">总变换 T₀²</h3><span>旋转部分 + 位移列</span></div><div id="totalMatrix"></div><p id="matrixCheck" class="matrixnote"></p></div><div class="card jacobian"><div class="matrixhead"><h3>逆解所用的雅可比矩阵 J</h3><span id="jacobianSize"></span></div><div id="jacobianMatrix"></div><p class="matrixnote" id="jacobianNote"></p></div></div>
     <div class="local-head"><h3>逐轴展开</h3><p>展开一轴，可同时看局部变换 Aᵢ 和累乘到该轴的 T₀ⁱ。</p></div>

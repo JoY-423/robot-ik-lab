@@ -5,6 +5,8 @@ function createStudioView(canvas, onSelect) {
   const axes = ['#f3a198', '#94e5ac', '#92baff'];
   const directions = [[1,0,0], [0,1,0], [0,0,1]];
   const metal = '#111d29';
+  const carriageHalfLength = 12;
+  const railAllowance = carriageHalfLength + 6;
   const camera = { yaw: 0.72, pitch: 0.5, zoom: 1, center: [0, 0, 100], radius: 230 };
   let scene, workspace, drag, inspected = '', hitTargets = [];
 
@@ -93,12 +95,17 @@ function createStudioView(canvas, onSelect) {
     function plate(outline, below, tint) {
       const top = outline.map(project);
       const bottom = outline.map(p => project(add(p, below)));
-      polygon(bottom, '#07141db8', '#314656');
+      const drawTop = () => polygon(top, tint, '#5a7786');
+      const drawBottom = () => polygon(bottom, '#07141d', '#314656');
+      const [drawFarFace, drawNearFace] = dot(below, front) > 0
+        ? [drawTop, drawBottom]
+        : [drawBottom, drawTop];
+      drawFarFace();
       top.forEach((p,i)=>{
         const next=(i+1)%outline.length;
         polygon([p,top[next],bottom[next],bottom[i]], '#1a2c39', '#263e4e');
       });
-      polygon(top, tint, '#5a7786');
+      drawNearFace();
     }
 
     function tube(start, end, color, radius, selected = false) {
@@ -165,14 +172,27 @@ function createStudioView(canvas, onSelect) {
       const [low, high] = workspace.points.map(project);
       line(low, high, '#78e4c580', 4, [4, 5]);
       for (const end of [low, high]) circle(end, 4, '#122833', '#7ee8cb');
-    } else if (workspace?.kind === 'serial-samples') {
-      ctx.fillStyle = '#8ae8d25e';
-      ctx.beginPath();
+    } else if (workspace?.kind.endsWith('-samples') && workspace.points.length) {
+      const heights = workspace.points.map(p => p[2]);
+      const minimum = Math.min(...heights), span = Math.max(...heights) - minimum;
+      const layers = [[], [], []];
       for (const worldPoint of workspace.points) {
-        const [x, y] = project(worldPoint);
-        ctx.rect(x - 1, y - 1, 2, 2);
+        const layer = span < 1e-6 ? 1 : Math.min(2, Math.floor(3 * (worldPoint[2] - minimum) / span));
+        layers[layer].push(project(worldPoint));
       }
-      ctx.fill();
+      layers.forEach((points, layer) => {
+        ctx.fillStyle = ['#81a4f491', '#67d5ce8f', '#a0ebaa94'][layer];
+        ctx.beginPath();
+        for (const [x, y] of points) ctx.rect(x - 1.3, y - 1.3, 2.6, 2.6);
+        ctx.fill();
+      });
+    }
+
+    if (scene.mechanism) {
+      drawMechanism(scene.mechanism);
+      hitTargets = [];
+      drawCompass();
+      return;
     }
 
     const platform=scene.platform;
@@ -202,14 +222,27 @@ function createStudioView(canvas, onSelect) {
         arrow(project(segment.origin),tip,'#f9d586');
       }
       if(segment.type==='P'){
-        const travel=jointRange(segment);
+        const travel=jointRange(segment)+(platform?0:railAllowance);
         const low=project(add(segment.origin,scale(segment.axis,-travel)));
         const high=project(add(segment.origin,scale(segment.axis,travel)));
-        line(low,high,'#738fa080',platform?4:2);
-        line(start,moving,'#aec3d4',2);
-        circle(start,3,'#142835','#718fa0');
+        if (platform) {
+          line(low,high,'#738fa080',4);
+          line(start,moving,'#aec3d4',2);
+          circle(start,3,'#142835','#718fa0');
+        } else {
+          // The guide is fixed to the parent link; the carriage travels on the guide.
+          tube(low,high,'#55798d',5.5);
+          for (const stop of [low, high]) circle(stop,5.5,'#344d5c','#8faabd');
+          circle(start,6,'#294657','#bbcfd9');
+        }
       }
-      tube(moving,end,segment.color,6,selected);
+      tube(moving,end,segment.color,platform?6:7,selected);
+      if (!platform) {
+        const halfLength=segment.type==='P'?carriageHalfLength:16;
+        const housingStart=project(add(segment.actuator,scale(segment.axis,-halfLength)));
+        const housingEnd=project(add(segment.actuator,scale(segment.axis,halfLength)));
+        tube(housingStart,housingEnd,segment.type==='P'?'#89bdbd':'#628092',9,selected);
+      }
       hub(moving,segment.color,segment.type,selected);
     }
     const layers=links.map(segment=>({ depth:segment.depth, draw:()=>drawLink(segment) }));
@@ -263,13 +296,76 @@ function createStudioView(canvas, onSelect) {
       tag(segment.label,[at[0]+10,at[1]+4],segment.key===inspected);
     }
 
-    const compass = [49, height - 38];
-    directions.forEach((axis, index) => {
-      const end = [compass[0] + dot(axis, right) * 23, compass[1] - dot(axis, up) * 23];
-      line(compass, end, axes[index], 1.6);
-      label('XYZ'[index], [end[0] + 3, end[1] + 4], axes[index]);
-    });
-    label('世界坐标', [19, height - 12]);
+    drawCompass();
+
+    function drawCompass() {
+      const compass = [49, height - 38];
+      directions.forEach((axis, index) => {
+        const end = [compass[0] + dot(axis, right) * 23, compass[1] - dot(axis, up) * 23];
+        line(compass, end, axes[index], 1.6);
+        label('XYZ'[index], [end[0] + 3, end[1] + 4], axes[index]);
+      });
+      label('世界坐标', [19, height - 12]);
+    }
+
+    function drawMechanism(mechanism) {
+      const { topology, kind, legs, center } = mechanism;
+      const valid = kind === 'valid';
+      const sorted = legs.map((leg, index) => ({ leg, index, depth: dot(leg.base, front) }))
+        .sort((a, b) => a.depth - b.depth);
+      if (topology === 'delta') {
+        const deck = legs.map(({ base: [x, y, z] }) => [x * 1.32, y * 1.32, z]);
+        const drawDeck = () => plate(deck, [0, 0, -12], '#425f72');
+        if (front[2] <= 0) drawDeck();
+        for (const { leg, index } of sorted) {
+          const color = colors[index];
+          tube(project(leg.base), project(leg.elbow), color, 7);
+          const pair = leg.elbowPair.map(project);
+          if (valid) leg.mounts.forEach((mount, rod) => {
+            tube(pair[rod], project(mount), '#98aebb', 2.4);
+          });
+          line(pair[0], pair[1], '#b5cedb', 6);
+          pair.forEach(endpoint => circle(endpoint, 3, '#162939', '#b5cedb'));
+        }
+        if (front[2] > 0) drawDeck();
+        legs.forEach((leg, index) => circle(project(leg.base), 8, '#263a4a', colors[index]));
+        if (!valid) return;
+        const mounts = legs.flatMap(leg => leg.mounts).sort((a, b) =>
+          Math.atan2(a[1]-center[1], a[0]-center[0]) - Math.atan2(b[1]-center[1], b[0]-center[0]));
+        plate(mounts, [0, 0, -9], '#276664');
+        mounts.forEach(mount => circle(project(mount), 3.5, '#122b32', '#9fe6d8'));
+        const tool = add(center, [0, 0, -24]);
+        tube(project(center), project(tool), '#8acfcb', 5);
+        circle(project(tool), 4, '#16333c', '#a9efe6');
+        const tip = project(tool);
+        tag('动平台', [tip[0] + 11, tip[1] + 15], false);
+        return;
+      }
+
+      plate(mechanism.baseOutline, [0, 0, -12], '#38556a');
+      const [minimum, maximum] = StewartRobot.stroke;
+      const barrel = 0.8 * minimum, shaft = maximum - barrel + 20;
+      for (const { leg, index } of sorted) {
+        const base = project(leg.base), mount = project(leg.mount);
+        if (valid) {
+          const direction = scale(subtract(leg.mount, leg.base), 1 / leg.length);
+          tube(project(add(leg.mount, scale(direction, -shaft))), mount, '#b6d4df', 3);
+          tube(base, project(add(leg.base, scale(direction, barrel))), colors[index], 6);
+        } else {
+          line(base, mount, leg.withinStroke ? '#7894a3' : '#ff9b87', 2.8, [5, 5]);
+        }
+        circle(base, 5.2, '#192e3c', '#bbd3e3');
+      }
+      if (valid) {
+        plate(mechanism.platformOutline, mechanism.rotation.map(row => -11 * row[2]), '#397575');
+      } else {
+        const outline = mechanism.platformOutline.map(project);
+        polygon(outline, '#e8a38a24', '#d89882');
+      }
+      legs.forEach(leg => circle(project(leg.mount), 4, '#172e3b', leg.withinStroke ? '#a4e1d2' : '#ffad97'));
+      const tip = project(center);
+      tag(valid ? '动平台' : '请求位姿', [tip[0] + 10, tip[1] + 17], !valid);
+    }
   }
 
   function fit() {
@@ -278,10 +374,20 @@ function createStudioView(canvas, onSelect) {
     for (const {segments} of scene.chains) {
       for (const segment of segments) {
         if (segment.type !== 'P') continue;
-        for (const side of [-1,1]) points.push(add(segment.origin,scale(segment.axis,side*jointRange(segment))));
+        const travel = jointRange(segment) + (scene.platform ? 0 : railAllowance);
+        for (const side of [-1,1]) points.push(add(segment.origin,scale(segment.axis,side*travel)));
       }
     }
     if (scene.platform) points.push(...scene.platform.outline);
+    if (scene.mechanism) {
+      const { legs, baseOutline = [], platformOutline = [] } = scene.mechanism;
+      points.push(...baseOutline, ...platformOutline);
+      for (const leg of legs) {
+        points.push(leg.base);
+        if (leg.elbow) points.push(...leg.elbowPair, ...(leg.mounts ?? []));
+        if (leg.mount) points.push(leg.mount);
+      }
+    }
     if (workspace) points.push(...workspace.points);
     const ranges = [0, 1, 2].map(i => [Math.min(...points.map(p => p[i])), Math.max(...points.map(p => p[i]))]);
     camera.center = ranges.map(([low, high]) => (low + high) / 2);

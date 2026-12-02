@@ -63,6 +63,16 @@ test('two connection points leave twist underdetermined even when both connect e
   nearVector(studio.position(fit.matrix), [3,0,80]);
 });
 
+test('a collinear point set leaves orientation underdetermined in either input', () => {
+  const line = [[0,0,0], [1,0,0], [2,0,0]];
+  const triangle = [[0,0,0], [1,0,0], [0,1,0]];
+  for (const [mounts, endpoints] of [[line, triangle], [triangle, line]]) {
+    const fit = studio.alignRigid(mounts, endpoints);
+    assert.equal(fit.fullOrientation, false);
+    assert.ok(fit.maximumError > 0);
+  }
+});
+
 test('station geometry closes at zero with configurable R/P joints per branch', () => {
   const branches = [[joint('R','X',0),joint('P','Y',0)], [joint('P','Z',0)], [joint('R','Y',0),joint('P','X',0)]];
   const data = studio.evaluate({ topology: 'parallel', branches });

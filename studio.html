@@ -4,12 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#101d27">
-  <meta name="description" content="配置串联或并联机构，查看三维可达空间、闭环误差和末端位姿。">
+  <meta name="description" content="配置串联机械臂、Delta 和 Stewart 并联机构，查看三维运动、可达空间和位姿。">
   <title>RoboLab 2.0 · 三维机构工作台</title>
   <link rel="stylesheet" href="studio.css">
   <link rel="stylesheet" href="workbench.css">
   <script src="ik-core.js" defer></script>
   <script src="studio-core.js" defer></script>
+  <script src="delta-core.js" defer></script>
+  <script src="stewart-core.js" defer></script>
   <script src="studio-view.js" defer></script>
   <script src="studio.js" defer></script>
 </head>
@@ -25,14 +27,20 @@
 
     <div class="intro">
       <h1>三维机构工作台</h1>
+      <nav class="studio-jump studio-jump-list" aria-label="页面内导航">
+        <a href="#config-title">调节机构</a>
+        <a href="#result-title">查看位姿</a>
+      </nav>
     </div>
 
     <div class="studio-grid">
       <section class="panel config" aria-labelledby="config-title">
-        <div class="panel-head"><h2 id="config-title">机构配置</h2><button type="button" id="zero">归零</button></div>
+        <div class="panel-head"><h2 id="config-title" tabindex="-1">机构配置</h2><div class="config-actions"><a class="studio-jump" href="#result-title">查看位姿</a><button type="button" id="zero">复位</button></div></div>
         <div class="topologies" role="group" aria-label="机构类型">
           <button type="button" data-topology="serial" aria-pressed="true">串联</button>
-          <button type="button" data-topology="parallel" aria-pressed="false">并联</button>
+          <button type="button" data-topology="delta" aria-pressed="false">Delta 并联</button>
+          <button type="button" data-topology="stewart" aria-pressed="false">Stewart 并联</button>
+          <button type="button" data-topology="parallel" aria-pressed="false">闭环误差练习</button>
         </div>
         <div id="configuration"></div>
         <p id="joint-budget" class="budget" aria-live="polite"></p>
@@ -43,7 +51,7 @@
         <div class="panel-head view-head">
           <h2 id="view-title">三维视图</h2>
           <div class="view-tools" role="group" aria-label="相机视角">
-            <button type="button" id="workspace-toggle" aria-pressed="false">可达空间</button>
+            <button type="button" id="workspace-toggle" aria-pressed="true" aria-controls="robot-view workspace-summary">可达空间</button>
             <button type="button" data-view="iso">轴测</button>
             <button type="button" data-view="front">正视</button>
             <button type="button" data-view="top">俯视</button>
@@ -52,9 +60,9 @@
             <button type="button" data-view="fit">适应</button>
           </div>
         </div>
-        <canvas id="robot-view" tabindex="0" role="img" aria-describedby="view-help" aria-label="可交互三维机械臂及坐标系"></canvas>
+        <canvas id="robot-view" tabindex="0" role="img" aria-describedby="workspace-summary view-help" aria-label="可交互三维机械臂及坐标系"></canvas>
         <p id="workspace-summary" class="workspace-summary" hidden></p>
-        <div class="inspect-bar">
+        <div class="inspect-bar" id="inspect-bar">
           <label for="joint-inspect">检查关节</label>
           <select id="joint-inspect"><option value="">整机</option></select>
           <span class="view-legend"><i></i>R 转动 <b></b>P 移动</span>
@@ -68,7 +76,7 @@
       </figure>
 
       <aside class="panel result" aria-labelledby="result-title">
-        <div class="panel-head"><h2 id="result-title">末端位姿</h2><span id="model-name"></span></div>
+        <div class="panel-head"><h2 id="result-title" tabindex="-1">末端位姿</h2><span id="model-name"></span></div>
         <div class="pose-frame">基座坐标系</div>
         <div id="pose-status" class="pose-status" role="status"></div>
         <div class="coordinates" aria-label="末端位置">
@@ -76,6 +84,22 @@
           <div><span>Y <small>mm</small></span><strong id="position-y">—</strong></div>
           <div><span>Z <small>mm</small></span><strong id="position-z">—</strong></div>
         </div>
+        <section class="position-compare" aria-label="比较两次位置">
+          <div class="compare-actions">
+            <button type="button" id="record-position">记录当前位置</button>
+            <button type="button" id="clear-position" hidden>清除对照</button>
+            <a class="studio-jump" href="#config-title">调节机构</a>
+          </div>
+          <p id="reference-note" class="hint" role="status" hidden></p>
+          <div id="position-delta" hidden>
+            <div class="coordinates" aria-label="相对对照点各轴的位置变化">
+              <div><span>ΔX <small>mm</small></span><strong id="delta-x">—</strong></div>
+              <div><span>ΔY <small>mm</small></span><strong id="delta-y">—</strong></div>
+              <div><span>ΔZ <small>mm</small></span><strong id="delta-z">—</strong></div>
+            </div>
+            <p class="hint">直线位移 <output id="delta-distance">—</output> mm</p>
+          </div>
+        </section>
         <p class="reading-title">姿态 · ZYX 欧拉角</p>
         <div class="coordinates attitude" aria-label="末端姿态">
           <div><span>偏航 Z</span><strong id="angle-z">—</strong></div>
@@ -84,8 +108,8 @@
         </div>
         <p id="singular-note" class="hint" hidden>此姿态处的 ZYX 欧拉角不唯一，以矩阵为准。</p>
         <div id="closure" class="closure" hidden>
-          <h3>闭环误差 <output id="closure-error"></output></h3>
-          <details><summary>各支链接点误差</summary><div id="closure-legs"></div></details>
+          <h3><span id="closure-label">闭环误差</span> <output id="closure-error"></output></h3>
+          <details id="closure-details"><summary id="closure-summary">各支链接点误差</summary><div id="closure-legs"></div></details>
         </div>
         <details class="matrix">
           <summary>查看变换矩阵</summary>
@@ -103,8 +127,10 @@
     <details class="panel model-note">
       <summary>模型与计算口径</summary>
       <p><strong>串联</strong>逐关节相乘局部变换。R 绕本地轴转动，P 沿本地轴移动，界面用毫米和角度显示。</p>
-      <p><strong>并联</strong>通过被动球接头连接刚性平台。接点最大误差超过 0.05 mm 时，虚线平台仅表示拟合参考。两处接点只能确定连线，绕连线的转角欠定。</p>
-      <p><strong>可达空间</strong>串联按转动 ±180°、移动 ±100 mm 采样。并联只计算各支链首关节为 P/Z 时的同步升降区间，其余关节保持当前值。结果只含几何运动学，未校验碰撞。</p>
+      <p><strong>Delta</strong>三条主动臂绕固定转轴转动，三组定长双拉杆约束下方动平台作平移。求解选择基座下方的装配构型。</p>
+      <p><strong>Stewart</strong>目标位姿决定六根伸缩支链所需长度。虚线显示超出行程时请求的位姿和支链。</p>
+      <p><strong>闭环误差练习</strong>在固定工位上给定各支链的运动，再拟合平台。最大接点误差超过 0.05 mm 时，虚线表示拟合参考。</p>
+      <p><strong>可达空间</strong>串联和 Delta 按关节行程采样，Stewart 按当前姿态和六支链行程条件采样。结果适用于几何运动学演示，碰撞和动力学在计算范围之外。</p>
     </details>
   </main>
 </body>
