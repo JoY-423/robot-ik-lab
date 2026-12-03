@@ -6,6 +6,7 @@ function createStudioView(canvas, onSelect) {
   const directions = [[1,0,0], [0,1,0], [0,0,1]];
   const metal = '#111d29';
   const carriageHalfLength = 12;
+  const rotaryHousingHalfLength = 16;
   const railAllowance = carriageHalfLength + 6;
   const camera = { yaw: 0.72, pitch: 0.5, zoom: 1, center: [0, 0, 100], radius: 230 };
   let scene, workspace, drag, inspected = '', hitTargets = [];
@@ -173,19 +174,48 @@ function createStudioView(canvas, onSelect) {
       line(low, high, '#78e4c580', 4, [4, 5]);
       for (const end of [low, high]) circle(end, 4, '#122833', '#7ee8cb');
     } else if (workspace?.kind.endsWith('-samples') && workspace.points.length) {
+      const serial = workspace.kind === 'serial-samples';
+      // Keep a quiet band around the projected arm, including end-on views.
+      const body = serial ? scene.chains.flatMap(({ segments }) => segments.flatMap(segment => {
+        const { origin, actuator, end, axis, type } = segment;
+        const alongAxis = (center, length) => [-length, length].map(offset => add(center, scale(axis, offset)));
+        const spans = [[actuator, end], alongAxis(actuator, type === 'P' ? carriageHalfLength : rotaryHousingHalfLength)];
+        if (type === 'P') spans.push(alongAxis(origin, jointRange(segment) + railAllowance));
+        return spans.map(([start, end]) => {
+          const from = project(start);
+          const direction = subtract(project(end), from);
+          return { from, direction, lengthSquared: dot(direction, direction) };
+        });
+      })) : [];
+      function nearBody([x, y]) {
+        return body.some(({ from, direction: [dx, dy], lengthSquared }) => {
+          const ox = x - from[0], oy = y - from[1];
+          const t = Math.max(0, Math.min(1, (ox * dx + oy * dy) / (lengthSquared || 1)));
+          return (ox - dx * t) ** 2 + (oy - dy * t) ** 2 < 17 ** 2;
+        });
+      }
       const heights = workspace.points.map(p => p[2]);
       const minimum = Math.min(...heights), span = Math.max(...heights) - minimum;
-      const layers = [[], [], []];
+      const layers = [[], [], []], nearLayers = [[], [], []];
       for (const worldPoint of workspace.points) {
         const layer = span < 1e-6 ? 1 : Math.min(2, Math.floor(3 * (worldPoint[2] - minimum) / span));
-        layers[layer].push(project(worldPoint));
+        const sample = project(worldPoint);
+        (serial && nearBody(sample) ? nearLayers : layers)[layer].push(sample);
       }
-      layers.forEach((points, layer) => {
-        ctx.fillStyle = ['#81a4f491', '#67d5ce8f', '#a0ebaa94'][layer];
-        ctx.beginPath();
-        for (const [x, y] of points) ctx.rect(x - 1.3, y - 1.3, 2.6, 2.6);
-        ctx.fill();
-      });
+      const size = serial ? 2 : 2.6;
+      function drawSamples(groups, opacity) {
+        ctx.globalAlpha = opacity;
+        groups.forEach((points, layer) => {
+          ctx.fillStyle = ['#81a4f491', '#67d5ce8f', '#a0ebaa94'][layer];
+          ctx.beginPath();
+          for (const [x, y] of points) ctx.rect(x - size / 2, y - size / 2, size, size);
+          ctx.fill();
+        });
+      }
+      ctx.save();
+      drawSamples(layers, serial ? 0.58 : 1);
+      if (serial) drawSamples(nearLayers, 0.15);
+      ctx.restore();
     }
 
     if (scene.mechanism) {
@@ -238,7 +268,7 @@ function createStudioView(canvas, onSelect) {
       }
       tube(moving,end,segment.color,platform?6:7,selected);
       if (!platform) {
-        const halfLength=segment.type==='P'?carriageHalfLength:16;
+        const halfLength=segment.type==='P'?carriageHalfLength:rotaryHousingHalfLength;
         const housingStart=project(add(segment.actuator,scale(segment.axis,-halfLength)));
         const housingEnd=project(add(segment.actuator,scale(segment.axis,halfLength)));
         tube(housingStart,housingEnd,segment.type==='P'?'#89bdbd':'#628092',9,selected);
