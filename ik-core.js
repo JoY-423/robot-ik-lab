@@ -46,21 +46,50 @@ const IK = (() => {
   const exactTolerance=0.25;
   const positionTolerance=0.01;
   const degreesToRadians=Math.PI/180;
+  const jointLimitToleranceDeg=1e-8;
   function equivalentAngle(angle,[min,max],reference=angle){
-    const turn=2*Math.PI,epsilon=1e-10;
+    const turn=2*Math.PI,epsilon=jointLimitToleranceDeg*degreesToRadians;
     const first=Math.ceil((min-angle-epsilon)/turn),last=Math.floor((max-angle+epsilon)/turn);
     if(first>last)return undefined;
     const winding=clamp(Math.round((reference-angle)/turn),first,last);
     return clamp(angle+winding*turn,min,max);
   }
-  function analyticalTwoLink(model,target,branch){
+  function foldedPlanarPose([base,elbow],anchor){
+    const baseAngle=clamp(anchor?.[0]??0,...base);
+    const elbowAngle=equivalentAngle(Math.PI,elbow,anchor?.[1]);
+    const legalPoses=elbowAngle===undefined?'none':base[0]===base[1]?'one':'continuous';
+    const nearestHalfTurn=elbow[0]+elbow[1]<0?-Math.PI:Math.PI;
+    return {legalPoses,q:[baseAngle,elbowAngle??nearestHalfTurn]};
+  }
+  function analyticalTwoLink(model,target,branch,bounds,anchor){
     const [l1,l2]=model.lengths,[x,y]=target,r=Math.hypot(x,y),min=Math.abs(l1-l2),max=l1+l2;
-    if(r>max+1e-8||r<min-1e-8)return {kind:'unreachable',method:'analytic',reason:'目标距离不满足 |L₁−L₂| ≤ r ≤ L₁+L₂',r,min,max,q:[0,0]};
-    if(r<1e-8&&Math.abs(l1-l2)<1e-8)return {kind:'infinite',method:'analytic',reason:'两段等长且目标在原点：q₁ 可任意取值，q₂ = ±180°',r,min,max,D:-1,q:[0,Math.PI]};
-    const D=Math.max(-1,Math.min(1,(r*r-l1*l1-l2*l2)/(2*l1*l2)));
-    const q2=Math.atan2((branch==='a'?-1:1)*Math.sqrt(Math.max(0,1-D*D)),D);
-    const q1=Math.atan2(y,x)-Math.atan2(l2*Math.sin(q2),l1+l2*Math.cos(q2));
-    return {kind:'solved',method:'analytic',q:[wrap(q1),q2],D,r,min,max,iterations:0};
+    const result={method:'analytic',r,min,max,iterations:0};
+    const unreachable={...result,kind:'unreachable',withinLimits:false,reason:'目标距离不满足 |L₁−L₂| ≤ r ≤ L₁+L₂'};
+    const roundoff=32*Number.EPSILON*max;
+    if(r>max+roundoff||r<min-roundoff)return unreachable;
+    if(min===0&&r<=roundoff){
+      const folded=foldedPlanarPose(bounds??[[-Math.PI,Math.PI],[-Math.PI,Math.PI]],anchor);
+      return {...result,...folded,kind:'infinite',withinLimits:folded.legalPoses!=='none',
+        reason:'两段等长且目标在原点，几何上 q₁ 可任意取值，q₂ = ±180°。',D:-1};
+    }
+
+    // Use the gaps to the endpoint radii to avoid cancellation near q₂ = 0 or ±π.
+    const radius=r-min<=roundoff?min:max-r<=roundoff?max:r;
+    const divisor=2*Math.sqrt(l1*l2);
+    const sinHalf=Math.sqrt((max-radius)*(max+radius))/divisor;
+    const cosHalf=Math.sqrt((radius-min)*(radius+min))/divisor;
+    const sign=branch==='a'?-1:1;
+    const q2=sign*2*Math.atan2(sinHalf,cosHalf);
+    const offset=Math.atan2(2*l2*sign*sinHalf*cosHalf,l1-l2+2*l2*cosHalf*cosHalf);
+    const q=[wrap(Math.atan2(y,x)-offset),q2];
+    if(radius===min||radius===max){
+      const [fx,fy]=forward(model,q).position;
+      if(Math.hypot(fx-x,fy-y)>2*roundoff)return unreachable;
+    }
+    const legal=bounds&&q.map((angle,index)=>equivalentAngle(angle,bounds[index],anchor?.[index]));
+    const D=radius===min?-1:radius===max?1:clamp(1-2*sinHalf*sinHalf,-1,1);
+    return {...result,kind:'solved',q:legal?q.map((angle,index)=>legal[index]??angle):q,
+      withinLimits:legal&&!legal.includes(undefined),D};
   }
   function iterate(model,target,seed,bounds){
     const initial=seed.slice(0,model.count).map((angle,index)=>{
@@ -152,18 +181,16 @@ const IK = (() => {
   // The trajectory UI supplies joint limits in degrees and seed angles in radians.
   function solve(model,target,branch,{start,limits,reference}={}){
     const bounds=limits?.slice(0,model.count).map(pair=>pair.map(value=>value*degreesToRadians));
-    const analytic=model.mode==='planar'&&model.count===2;
-    const answer=analytic?analyticalTwoLink(model,target,branch):numerical(model,target,branch,{start,reference,bounds});
-    if(analytic&&bounds&&answer.kind==='solved'){
-      const anchor=reference??start;
-      answer.q=answer.q.map((angle,index)=>equivalentAngle(angle,bounds[index],anchor?.[index])??angle);
-    }
+    const answer=model.mode==='planar'&&model.count===2
+      ?analyticalTwoLink(model,target,branch,bounds,start)
+      :numerical(model,target,branch,{start,reference,bounds});
+    if(answer.kind==='unreachable')answer.q=start?.slice(0,model.count)??Array(model.count).fill(0);
     const fk=forward(model,answer.q),j=jacobian(model,fk);
     const m=model.mode==='planar'?2:3;
     answer.fk=fk;answer.jacobian=j;
-    answer.residual=Math.hypot(...target.slice(0,m).map((v,i)=>v-fk.position[i]));
+    answer.residual=answer.kind==='unreachable'?null:Math.hypot(...target.slice(0,m).map((v,i)=>v-fk.position[i]));
     return answer;
   }
-  return {I,mul,rotation,localTransform,forward,jacobian,solve};
+  return {I,mul,rotation,localTransform,forward,jacobian,solve,analyticalTwoLink,foldedPlanarPose,jointLimitToleranceDeg};
 })();
 if(typeof module!=='undefined'&&module.exports)module.exports=IK;

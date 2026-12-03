@@ -15,9 +15,13 @@ const Motion = (() => {
   function checkLimits(solution, start, limits) {
     if (solution.kind === 'unreachable') return { kind: 'unreachable' };
     if (solution.kind === 'approximate') return { kind: 'approximate' };
-    if (solution.kind === 'infinite') return { kind: 'ambiguous' };
+    let end = solution.q.slice();
+    if (solution.kind === 'infinite') {
+      const folded = kinematics.foldedPlanarPose(limits.map(pair => pair.map(value => value * degreesToRadians)), start);
+      if (folded.legalPoses === 'continuous') return { kind: 'ambiguous' };
+      end = folded.q;
+    }
 
-    const end = solution.q.slice();
     const joints = limits.map(([min, max], index) => {
       const from = start[index] * radiansToDegrees;
       const to = end[index] * radiansToDegrees;
@@ -25,7 +29,7 @@ const Motion = (() => {
       return { index, from, to, min, max, clearance };
     });
     const minimumClearance = Math.min(...joints.map(joint => joint.clearance));
-    const violations = joints.filter(joint => joint.clearance < -epsilon);
+    const violations = joints.filter(joint => joint.clearance < -kinematics.jointLimitToleranceDeg);
     if (violations.length) return { kind: 'limit', joints, minimumClearance, violations };
 
     return { kind: 'ready', start, end, joints, minimumClearance: Math.max(0, minimumClearance) };
@@ -43,32 +47,10 @@ const Motion = (() => {
     return { ...assessment, points, distance };
   }
 
-  function equivalentWithinLimits(angle, [min, max]) {
-    const degrees = angle * radiansToDegrees;
-    const firstTurn = Math.ceil((min - degrees - epsilon) / 360);
-    const lastTurn = Math.floor((max - degrees + epsilon) / 360);
-    return firstTurn <= lastTurn;
-  }
-
   function planarWorkspacePredicate(model, limits) {
-    const [first, second] = model.lengths;
-    const [baseLimits, elbowLimits] = limits;
-    const minimumSquared = (first - second) ** 2;
-    const maximumSquared = (first + second) ** 2;
-    return (x, y) => {
-      const squared = x * x + y * y;
-      if (squared < minimumSquared - epsilon || squared > maximumSquared + epsilon) return false;
-      if (first === second && squared < epsilon ** 2) {
-        return equivalentWithinLimits(Math.PI, elbowLimits);
-      }
-
-      const cosine = Math.max(-1, Math.min(1, (squared - first * first - second * second) / (2 * first * second)));
-      const elbow = Math.acos(cosine);
-      const targetAngle = Math.atan2(y, x);
-      const offset = Math.atan2(second * Math.sin(elbow), first + second * cosine);
-      return (equivalentWithinLimits(elbow, elbowLimits) && equivalentWithinLimits(targetAngle - offset, baseLimits)) ||
-        (equivalentWithinLimits(-elbow, elbowLimits) && equivalentWithinLimits(targetAngle + offset, baseLimits));
-    };
+    const bounds = limits.map(pair => pair.map(value => value * degreesToRadians));
+    return (x, y) => ['a', 'b'].some(branch =>
+      kinematics.analyticalTwoLink(model, [x, y], branch, bounds).withinLimits);
   }
 
   function planarWorkspaceContours(model, limits) {

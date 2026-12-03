@@ -33,7 +33,7 @@
     </aside>
 
     <section class="card visual" aria-label="机械臂图形和末端目标">
-      <div class="visualhead"><div><h2 id="viewTitle">平面机械臂</h2><p id="dragHint">拖动图中的目标点，可调整 X、Y。</p></div><div class="key"><span class="tipkey">实际末端</span><span class="pathkey" id="pathKey" hidden>轨迹</span><span class="targetkey">目标</span><label id="reachControl"><input type="checkbox" id="showReach" aria-describedby="reachNote" checked> 可达范围</label></div></div>
+      <div class="visualhead"><div><h2 id="viewTitle" tabindex="-1">平面机械臂</h2><p id="dragHint">拖动图中的目标点，可调整 X、Y。</p></div><div class="key"><span class="tipkey">实际末端</span><span class="pathkey" id="pathKey" hidden>轨迹</span><span class="targetkey">目标</span><label id="reachControl"><input type="checkbox" id="showReach" aria-describedby="reachNote" checked> 可达范围</label></div></div>
       <svg id="stage" viewBox="0 0 680 520" role="img" aria-label="可交互机械臂示意图">
         <defs>
           <radialGradient id="pivot-metal" cx="32%" cy="22%"><stop offset="0" stop-color="#35566a"/><stop offset="1" stop-color="#102535"/></radialGradient>
@@ -43,6 +43,7 @@
       </svg>
       <p id="reachNote" class="reach-note"></p>
       <div class="statusbar"><span id="positionReadout">目标 (150, 125) mm</span><span id="tipReadout"></span><strong id="solveStatus">正在求解…</strong></div>
+      <a class="ik-jump" id="compareJump" href="#branchCompare">比较 A/B</a>
       <details class="trajectory-tools" id="motionPlayback">
         <summary>轨迹验证与关节限位</summary>
         <div class="scenario-bar" role="group" aria-label="取放工位示例">
@@ -76,13 +77,14 @@
       <div class="coords" id="targetControls"></div>
       <div class="field compact" id="branchPicker" hidden><div class="eyebrow">切换解</div><div class="segmented" id="branchButtons"><button type="button" data-branch="a" class="active" aria-pressed="true">解 A</button><button type="button" data-branch="b" aria-pressed="false">解 B</button></div></div>
       <div class="field compact"><div class="eyebrow">试验目标</div><div class="presets"><button id="presetReachable" type="button">可达目标</button><button id="presetFar" type="button">超出臂长</button><button id="presetOrigin" type="button">原点</button></div></div>
-      <table class="branch-compare" id="branchCompare" aria-label="平面二轴逆解对照">
+      <table class="branch-compare" id="branchCompare" aria-label="平面二轴逆解对照" tabindex="-1">
         <thead><tr><th scope="col">肘形</th><th scope="col">q₁</th><th scope="col">q₂</th><th scope="col">回放</th></tr></thead>
         <tbody>
           <tr data-branch-row="a"><th scope="row"><button data-compare-branch="a" aria-pressed="true" type="button">解 A</button></th><td></td><td></td><td></td></tr>
           <tr data-branch-row="b"><th scope="row"><button data-compare-branch="b" aria-pressed="false" type="button">解 B</button></th><td></td><td></td><td></td></tr>
         </tbody>
       </table>
+      <a class="ik-jump" id="targetJump" href="#viewTitle">返回目标图</a>
       <div id="angles" class="angles"></div>
       <div id="residual" class="residual"></div>
       <a class="calculation-link" id="showCalculations" href="#calculations">查看计算过程与矩阵</a>

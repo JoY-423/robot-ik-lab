@@ -52,30 +52,32 @@ const DeltaRobot = (() => {
     const [minAngle, maxAngle] = angleRange;
     if (!Array.isArray(angles) || angles.length !== 3 ||
         stations.some((_, index) => !Number.isFinite(angles[index]) || angles[index] < minAngle || angles[index] > maxAngle)) {
-      return { kind: 'unreachable', center: null, legs: [], maxRodError: null };
+      return { kind: 'unreachable', reason: 'invalid-angles', center: null, legs: [], maxRodError: null };
     }
     const legs = stations.map(({ radial, tangent }, index) => {
       const angle = angles[index] * radians;
       const base = add([0, 0, baseHeight], scale(radial, baseRadius));
       const elbow = add(base, add(scale(radial, upperLength * Math.cos(angle)), [0, 0, -upperLength * Math.sin(angle)]));
       const offset = scale(tangent, halfRodSpacing);
-      return { base, elbow, elbowPair: [subtract(elbow, offset), add(elbow, offset)], mounts: null, rodErrors: null };
+      return { base, elbow, elbowPair: [subtract(elbow, offset), add(elbow, offset)], mounts: null,
+        rodLengths: null, rodErrors: null };
     });
     // With a horizontal platform, each pair of lower rods has one shared
     // displacement vector. Removing the moving-platform attachment offset
     // reduces each pair to one sphere constraint on the platform center.
     const centers = legs.map(({ elbow }, index) => subtract(elbow, scale(stations[index].radial, platformRadius)));
     const center = lowerIntersection(centers, rodLength);
-    if (!center || center[2] >= baseHeight || legs.some(leg => center[2] >= leg.elbow[2])) {
-      return { kind: 'unreachable', center: null, legs, maxRodError: null };
-    }
+    const lowerAssembly = center && center[2] < baseHeight && legs.every(leg => center[2] < leg.elbow[2]);
+    if (!lowerAssembly) return { kind: 'unreachable',
+      reason: center ? 'outside-lower-assembly' : 'no-intersection', center: null, legs, maxRodError: null };
 
     legs.forEach((leg, index) => {
       const { radial, tangent } = stations[index];
       const mount = add(center, scale(radial, platformRadius));
       const offset = scale(tangent, halfRodSpacing);
       leg.mounts = [subtract(mount, offset), add(mount, offset)];
-      leg.rodErrors = leg.mounts.map((point, side) => Math.abs(norm(subtract(point, leg.elbowPair[side])) - rodLength));
+      leg.rodLengths = leg.mounts.map((point, side) => norm(subtract(point, leg.elbowPair[side])));
+      leg.rodErrors = leg.rodLengths.map(length => Math.abs(length - rodLength));
     });
     const maxRodError = Math.max(...legs.flatMap(leg => leg.rodErrors));
     return { kind: 'valid', center, legs, maxRodError };
@@ -95,6 +97,6 @@ const DeltaRobot = (() => {
     return { kind: 'delta-samples', points };
   }
 
-  return { geometry, evaluate, workspace };
+  return { geometry, evaluate, workspace, lowerIntersection };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = DeltaRobot;

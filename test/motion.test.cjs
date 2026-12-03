@@ -59,12 +59,79 @@ test('both start and end limits count, including equality on a limit', () => {
   assert.equal(blocked.kind, 'limit');
 });
 
-test('unreachable and non-unique targets never produce a playable path', () => {
+test('unreachable targets and continuous legal pose families block playback', () => {
   const far = IK.solve(planar, [295, 75, 0], 'a');
   const folded = IK.solve({ ...planar, lengths: [100, 100] }, [0, 0, 0], 'a');
   assert.equal(Motion.evaluate(planar, far, start, limits).kind, 'unreachable');
-  assert.equal(Motion.evaluate(planar, folded, start, limits).kind, 'ambiguous');
+  assert.equal(Motion.checkLimits(folded, start, [limits[0], [-180, 180]]).kind, 'ambiguous');
   assert.equal(Motion.evaluate(planar, { kind: 'approximate' }, start, limits).kind, 'approximate');
+});
+
+test('folded origin retains its geometric family and counts legal poses for both branches', () => {
+  const model = { ...planar, lengths: [100, 100] };
+  const origin = [0, 0, 0];
+  const foldedStart = [25, -180].map(radians);
+  const cases = [
+    { bounds: [[25, 25], [-135, 135]], legalPoses: 'none', trajectory: 'limit' },
+    { bounds: [[25, 25], [-180, -180]], legalPoses: 'one', trajectory: 'ready' },
+    { bounds: [[25, 25], [-180, 180]], legalPoses: 'one', trajectory: 'ready' },
+    { bounds: [[20, 35], [-180, -180]], legalPoses: 'continuous', trajectory: 'ambiguous' }
+  ];
+  for (const { bounds, legalPoses, trajectory } of cases) {
+    assert.equal(Motion.planarWorkspacePredicate(model, bounds)(0, 0), legalPoses !== 'none');
+    for (const branch of ['a', 'b']) {
+      const answer = IK.solve(model, origin, branch, { start: foldedStart, limits: bounds });
+      const plan = Motion.evaluate(model, answer, foldedStart, bounds);
+      assert.equal(answer.kind, 'infinite');
+      assert.equal(answer.legalPoses, legalPoses);
+      assert.equal(plan.kind, trajectory);
+      if (trajectory === 'ready') {
+        assert.deepEqual(answer.q, foldedStart);
+        assert.equal(plan.distance, 0);
+      }
+    }
+  }
+});
+
+test('locked straight and folded elbows accept FK endpoints at several base angles', () => {
+  for (const model of [planar, { ...planar, lengths: [110, 160] }]) {
+    for (const base of [-175, -71, 5, 124, 180]) {
+      for (const elbow of [0, -180, 180]) {
+        const q = [base, elbow].map(radians);
+        const bounds = [[base, base], [elbow, elbow]];
+        const evaluate = Motion.planarWorkspacePredicate(model, bounds);
+        const target = IK.forward(model, q).position;
+        assert.equal(evaluate(...target), true, `J1=${base}, J2=${elbow}`);
+        for (const branch of ['a', 'b']) {
+          const answer = IK.solve(model, target, branch, { start: q, limits: bounds });
+          const trajectory = Motion.evaluate(model, answer, q, bounds);
+          assert.equal(trajectory.kind, 'ready');
+          assert.ok(trajectory.distance < 1e-9);
+          assert.ok(answer.residual < 1e-9);
+        }
+        for (const radialOffset of [-1e-7, 1e-7]) {
+          const radius = Math.hypot(...target);
+          const nearby = target.map(component => component * (1 + radialOffset / radius));
+          assert.equal(evaluate(...nearby), false);
+          const answer = IK.solve(model, nearby, 'a', { start: q, limits: bounds });
+          assert.notEqual(Motion.checkLimits(answer, q, bounds).kind, 'ready');
+        }
+      }
+    }
+  }
+});
+
+test('an unreachable target uses the supplied start for FK and Jacobian', () => {
+  for (const q of [start, [-63, 42].map(radians)]) {
+    const target = [295, 75, 0];
+    const answer = IK.solve(planar, target, 'a', { start: q });
+    const fk = IK.forward(planar, q);
+    assert.equal(answer.kind, 'unreachable');
+    assert.equal(answer.residual, null);
+    assert.deepEqual(answer.q, q);
+    assert.deepEqual(answer.fk, fk);
+    assert.deepEqual(answer.jacobian, IK.jacobian(planar, fk));
+  }
 });
 
 test('spatial mode uses the existing numerical IK and forward chain', () => {

@@ -36,6 +36,8 @@ test('unequal drives move the platform sideways and preserve all six fixed rod l
     near(Math.hypot(...displacement(...leg.elbowPair)), 2 * halfRodSpacing);
     for (const side of [0, 1]) {
       near(Math.hypot(...displacement(leg.elbowPair[side], leg.mounts[side])), rodLength);
+      near(leg.rodLengths[side], rodLength);
+      near(leg.rodErrors[side], 0);
       near(leg.mounts[side][2], moved.center[2]);
     }
     displacement(leg.elbowPair[0], leg.mounts[0]).forEach((value, index) => {
@@ -43,6 +45,20 @@ test('unequal drives move the platform sideways and preserve all six fixed rod l
     });
   }
   near(moved.maxRodError, 0);
+});
+
+test('no common sphere intersection and an unsupported lower intersection are distinct', () => {
+  const centers = [[0, 0, 0], [10, 0, 0], [0, 10, 0]];
+  assert.equal(delta.lowerIntersection(centers, 2), null);
+  const lower = delta.lowerIntersection(centers, 10);
+  for (const center of centers) near(Math.hypot(...displacement(center, lower)), 10);
+  assert.ok(lower[2] < 0);
+
+  const unsupported = delta.evaluate([70, -30, -30]);
+  assert.equal(unsupported.kind, 'unreachable');
+  assert.equal(unsupported.reason, 'outside-lower-assembly');
+  assert.equal(unsupported.center, null);
+  assert.ok(unsupported.legs.every(leg => leg.rodLengths === null && leg.rodErrors === null));
 });
 
 test('unsupported working assemblies omit the platform and rod endpoints', () => {

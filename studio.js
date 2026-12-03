@@ -225,8 +225,13 @@
     const { values } = mechanism;
     const result = solver.evaluate(values);
     const valid = result.kind === 'valid';
+    const deltaReasons = {
+      'invalid-angles': '主动臂角度超出允许范围',
+      'no-intersection': '三球无公共交点',
+      'outside-lower-assembly': '交点超出支持的下悬构型。动平台须低于基座及各肘点。'
+    };
     const status = isDelta
-      ? (valid ? '闭环通过 · 动平台平移' : '当前臂角下无可闭合构型')
+      ? (valid ? '闭环通过 · 动平台平移' : deltaReasons[result.reason])
       : (valid ? '六支链均在行程内' : '请求位姿超出支链行程');
     $('result-title').textContent = '动平台位姿';
     $('model-name').textContent = mechanism.name;
@@ -251,7 +256,7 @@
     $('closure-summary').textContent = isDelta ? '查看三组拉杆误差' : '查看六支链长度';
     const closure = $('closure-error');
     closure.textContent = isDelta
-      ? (valid ? `最大 ${format(result.maxRodError, 3)} mm` : '无法闭合')
+      ? (valid ? `最大 ${format(result.maxRodError, 3)} mm` : '无工作位姿')
       : `${result.legs.filter(leg => leg.withinStroke).length} / 6 在行程内`;
     closure.dataset.warning = String(!valid);
     $('closure-legs').innerHTML = result.legs.map((leg, index) => {
@@ -267,7 +272,12 @@
       anglesZYXDeg: valid ? angles : null, transform: matrix,
       ...(isDelta
         ? { driveAnglesDeg: values.slice(), rodLengthMm: solver.geometry.rodLength,
-          maxRodErrorMm: result.maxRodError, rodsMm: result.legs.map(leg => leg.rodErrors) }
+          failureReason: result.reason ?? null, maxRodErrorMm: result.maxRodError,
+          rods: valid ? result.legs.map(leg => leg.rodLengths.map((lengthMm, side) => ({
+            lengthMm, absoluteErrorMm: leg.rodErrors[side]
+          }))) : null,
+          // Legacy reports used rodsMm for absolute length errors grouped by leg.
+          rodsMm: result.legs.map(leg => leg.rodErrors) }
         : { requestedPose: { positionMm: values.slice(0, 3), rollPitchYawDeg: values.slice(3) },
           strokeMm: solver.stroke, legs: result.legs.map(({ length, withinStroke }) => ({ lengthMm: length, withinStroke })) })
     };
