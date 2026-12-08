@@ -12,6 +12,7 @@
   <script src="studio-core.js" defer></script>
   <script src="delta-core.js" defer></script>
   <script src="stewart-core.js" defer></script>
+  <script src="studio-particles.js" defer></script>
   <script src="studio-view.js" defer></script>
   <script src="studio.js" defer></script>
 </head>
@@ -50,7 +51,8 @@
       <figure class="panel viewport" aria-labelledby="view-title">
         <div class="panel-head view-head">
           <h2 id="view-title">三维视图</h2>
-          <div class="view-tools" role="group" aria-label="相机视角">
+          <div class="view-tools" role="group" aria-label="三维视图控制">
+            <button type="button" id="particle-toggle" aria-pressed="false" aria-controls="robot-view particle-controls">粒子模式</button>
             <button type="button" id="workspace-toggle" aria-pressed="true" aria-controls="robot-view workspace-summary">可达空间</button>
             <button type="button" data-view="iso">轴测</button>
             <button type="button" data-view="front">正视</button>
@@ -61,6 +63,11 @@
           </div>
         </div>
         <canvas id="robot-view" tabindex="0" role="img" aria-describedby="workspace-summary view-help" aria-label="可交互三维机械臂及坐标系"></canvas>
+        <div id="particle-controls" class="inspect-bar" role="group" aria-label="粒子部件控制" hidden>
+          <button type="button" id="particle-explode" aria-controls="robot-view">拆解</button>
+          <label for="particle-part">高亮部件</label>
+          <select id="particle-part"><option value="">整机</option></select>
+        </div>
         <p id="workspace-summary" class="workspace-summary" hidden></p>
         <div class="inspect-bar" id="inspect-bar">
           <label for="joint-inspect">检查关节</label>

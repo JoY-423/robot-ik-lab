@@ -34,6 +34,12 @@ CSV 提供串联、Delta 或 Stewart 的可达位置样本，或闭环误差练�
 
 点击 **记录当前位置**，再调整同一机构，可对比三个方向的位置变化和直线位移。手机上可以用 **查看位姿** 与 **调节机构** 在两个面板间跳转。
 
+### 粒子交互
+
+在三维视图工具栏打开 **粒子模式**，即可用表面粒子观察串联、Delta、Stewart 和闭环误差练习的当前构型。点击粒子或用 **高亮部件** 选择一个部件。用 **拆解** 和 **聚合** 对照各部件的位置。关节和平台参数照常可调，拆解只改变画面中的显示位置。
+
+拖动或按方向键旋转，用滚轮或 **−／＋** 缩放。粒子模式支持离线打开。切回常规视图可继续查看可达空间，CSV 导出始终使用可达位置样本。粒子拆解与聚合交互参考了 [MechLab](https://github.com/zxy041013/mech-particle-lab)。
+
 ### 机构参考
 
 - 串联机械臂的关节与连杆外形参考了 Panda。 [MoveIt 的 Panda 图示](https://moveit.picknik.ai/humble/doc/tutorials/quickstart_in_rviz/quickstart_in_rviz_tutorial.html) · [MuJoCo Menagerie 的 Panda 模型](https://github.com/google-deepmind/mujoco_menagerie/tree/main/franka_emika_panda)

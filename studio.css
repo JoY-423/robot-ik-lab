@@ -57,6 +57,11 @@ h3{font-size:13px;margin:0}
 .view-tools button{font-size:11px;padding:5px 6px}
 canvas{display:block;width:100%;height:clamp(330px,55vh,580px);background:radial-gradient(ellipse,#182e3d 0,#101d27 80%);touch-action:none;cursor:grab}
 canvas:active{cursor:grabbing}
+canvas[data-view-mode=particles]{background:radial-gradient(ellipse at 50% 45%,#183747 0,#0d1a27 72%,#0c151e 100%)}
+#particle-controls select{max-width:min(100%,15rem)}
+@media(max-width:650px){
+  #particle-toggle,#particle-controls button,#particle-controls select{min-height:44px}
+}
 figcaption{display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;padding:10px 12px;font-size:11px;color:var(--muted);border-top:1px solid var(--line)}
 .view-legend{white-space:nowrap}
 .view-legend i,.view-legend b{display:inline-block;width:8px;height:8px;border:1px solid var(--accent);margin:0 4px 0 8px}

@@ -24,8 +24,10 @@
     }
   };
   let topology = 'serial', model = configurations.serial, inspected = '', workspaceVisible = true;
+  let particleMode = false, particlePart = '', exploded = false;
   let workspaceKey, cachedWorkspace, currentReport, referencePosition;
-  const view = createStudioView($('robot-view'), inspectJoint);
+  const view = createStudioView($('robot-view'), inspectJoint, selectParticle);
+  const particleSelect = $('particle-part');
   const config = $('configuration');
   const groups = $('joint-groups');
   const countJoints = () => model.wrist.length + model.branches.reduce((sum, branch) => sum + branch.length, 0);
@@ -72,7 +74,7 @@
   }
 
   function visibleWorkspace() {
-    const space = workspaceVisible ? getWorkspace() : null;
+    const space = workspaceVisible && !particleMode ? getWorkspace() : null;
     const summary = $('workspace-summary');
     summary.hidden = !space;
     if (space) summary.textContent = workspaceDescription(space);
@@ -97,6 +99,32 @@
     renderPose();
   }
 
+  function selectParticle(key) {
+    particlePart = key;
+    particleSelect.value = key;
+    view.selectParticle(key);
+  }
+
+  function renderView(result, fit) {
+    $('inspect-bar').hidden = particleMode || Boolean(result.mechanism);
+    $('view-help').textContent = (particleMode ? '点击粒子或从下拉框选部件。拆解仅改变显示。'
+      : result.mechanism ? '' : '点击关节查看数据。') + '拖动或按方向键旋转，用 −／＋ 或滚轮缩放。';
+    const workspace = visibleWorkspace();
+    if (!particleMode) {
+      view.update(result, fit, inspected, workspace);
+      return;
+    }
+    const parts = StudioParticles.build(result);
+    const options = Array.from(particleSelect.options).slice(1);
+    if (options.length !== parts.length || parts.some((part, i) =>
+      part.id !== options[i].value || part.label !== options[i].text)) {
+      particleSelect.replaceChildren(new Option('整机', ''), ...parts.map(part => new Option(part.label, part.id)));
+    }
+    if (!parts.some(part => part.id === particlePart)) particlePart = '';
+    particleSelect.value = particlePart;
+    view.update(result, fit, particlePart, workspace, parts);
+  }
+
   function countSelect(id, label, current, min, max, action, group = '') {
     const options = Array.from({ length: max - min + 1 }, (_, index) => {
       const value = min + index;
@@ -110,9 +138,6 @@
     document.querySelectorAll('[data-topology]').forEach(button =>
       button.setAttribute('aria-pressed', button.dataset.topology === topology));
     const mechanism = mechanisms[topology];
-    $('inspect-bar').hidden = Boolean(mechanism);
-    $('view-help').textContent = (mechanism ? '' : '点击关节查看数据。') +
-      '拖动或按方向键旋转，用 −／＋ 或滚轮缩放。';
     if (mechanism) {
       $('joint-budget').textContent = topology === 'delta'
         ? '三轴平移 · 动平台朝向固定'
@@ -282,7 +307,7 @@
           strokeMm: solver.stroke, legs: result.legs.map(({ length, withinStroke }) => ({ lengthMm: length, withinStroke })) })
     };
     renderPositionComparison();
-    view.update({ chains: [], mechanism: { ...result, topology } }, fit, '', visibleWorkspace());
+    renderView({ chains: [], mechanism: { ...result, topology } }, fit);
   }
 
   function renderPose(fit = false) {
@@ -318,7 +343,7 @@
       $('closure-legs').innerHTML = platform.errors.map((error, index) =>
         `<div class="leg-error" data-warning="${error > closureTolerance}"><span>支链 ${index+1}</span><span>${format(error, 3)} mm</span></div>`).join('');
     }
-    $('joint-inspector').hidden = !inspected;
+    $('joint-inspector').hidden = particleMode || !inspected;
     if (inspected) {
       const [group, index] = inspected.split(':');
       const joint = jointsFor(group)[index];
@@ -345,7 +370,7 @@
       } : null
     };
     renderPositionComparison();
-    view.update(result, fit, inspected, visibleWorkspace());
+    renderView(result, fit);
   }
 
   function updateSlider(input, joint) {
@@ -405,7 +430,10 @@
   }
 
   document.querySelectorAll('[data-topology]').forEach(button => button.addEventListener('click', () => {
-    if (button.dataset.topology !== topology) referencePosition = null;
+    if (button.dataset.topology !== topology) {
+      referencePosition = null;
+      particlePart = '';
+    }
     topology = button.dataset.topology;
     if (configurations[topology]) model = configurations[topology];
     inspected = '';
@@ -423,6 +451,23 @@
     event.currentTarget.setAttribute('aria-pressed', String(workspaceVisible));
     renderPose(true);
   });
+  $('particle-toggle').addEventListener('click', event => {
+    particleMode = !particleMode;
+    particlePart = '';
+    exploded = false;
+    event.currentTarget.setAttribute('aria-pressed', String(particleMode));
+    $('robot-view').dataset.viewMode = particleMode ? 'particles' : 'solid';
+    $('particle-controls').hidden = !particleMode;
+    $('workspace-toggle').hidden = particleMode;
+    $('particle-explode').textContent = '拆解';
+    renderPose(true);
+  });
+  $('particle-explode').addEventListener('click', event => {
+    exploded = !exploded;
+    event.currentTarget.textContent = exploded ? '聚合' : '拆解';
+    view.setExploded(exploded);
+  });
+  particleSelect.addEventListener('change', () => selectParticle(particleSelect.value));
   $('export-pose').addEventListener('click', () => {
     download('RoboLab-位姿报告.json', JSON.stringify(currentReport, null, 2), 'application/json');
   });

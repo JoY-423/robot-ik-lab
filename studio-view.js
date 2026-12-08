@@ -1,4 +1,4 @@
-function createStudioView(canvas, onSelect) {
+function createStudioView(canvas, onSelect, onParticleSelect) {
   const { add, subtract, scale, dot, point, position, jointRange, closureTolerance } = RobotStudio;
   const ctx = canvas.getContext('2d');
   const colors = ['#63e8d4', '#9eb4ff', '#f6bc77', '#d2a4ff', '#8ac8ec', '#e6a9ba', '#a9dd81', '#f5dc85'];
@@ -10,6 +10,8 @@ function createStudioView(canvas, onSelect) {
   const railAllowance = carriageHalfLength + 6;
   const camera = { yaw: 0.72, pitch: 0.5, zoom: 1, center: [0, 0, 100], radius: 230 };
   let scene, workspace, drag, inspected = '', hitTargets = [];
+  let particleParts = null, separation = 0, transition;
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
   function basis() {
     const { yaw, pitch } = camera;
@@ -29,7 +31,8 @@ function createStudioView(canvas, onSelect) {
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     ctx.clearRect(0, 0, width, height);
     const { right, up, front } = basis();
-    const zoom = Math.min(width, height) * 0.42 * camera.zoom / camera.radius;
+    const framing = particleParts ? 0.5 / (1 + separation * 0.5) : 0.42;
+    const zoom = Math.min(width, height) * framing * camera.zoom / camera.radius;
     const project = p => {
       const relative = subtract(p, camera.center);
       return [width * 0.5 + dot(relative, right) * zoom, height * 0.5 - dot(relative, up) * zoom];
@@ -161,13 +164,21 @@ function createStudioView(canvas, onSelect) {
     const extent=Math.max(camera.radius,240)+100;
     const step=extent>600?100:50;
     const range=Math.ceil(extent/step)*step;
+    if (particleParts) ctx.globalAlpha = 0.52;
     for (let tick=-range;tick<=range;tick+=step) {
       line(project([-range,tick,0]),project([range,tick,0]),tick===0?'#6c5764':'#2b4052');
       line(project([tick,-range,0]),project([tick,range,0]),tick===0?'#456c67':'#2b4052');
     }
+    if (particleParts) ctx.globalAlpha = 1;
     ctx.font='600 11px system-ui, sans-serif';
     const gridLabel=`XY 网格 · ${step} mm`;
     label(gridLabel,[width-ctx.measureText(gridLabel).width-14,21]);
+
+    if (particleParts) {
+      drawParticles();
+      drawCompass();
+      return;
+    }
 
     if (workspace?.kind === 'parallel-lift') {
       const [low, high] = workspace.points.map(project);
@@ -338,6 +349,48 @@ function createStudioView(canvas, onSelect) {
       label('世界坐标', [19, height - 12]);
     }
 
+    function drawParticles() {
+      hitTargets = [];
+      const drift = 64 * separation * (1 - separation);
+      let selectedTag;
+      ctx.save();
+      for (const part of particleParts) {
+        const selected = part.id === inspected;
+        const faded = Boolean(inspected) && !selected;
+        const shift = scale(part.separation, separation);
+        const sparks = [];
+        const size = selected ? 1.85 : 1.4;
+        ctx.fillStyle = part.color;
+        ctx.globalAlpha = faded ? 0.21 : 0.83;
+        ctx.beginPath();
+        part.points.forEach((point, i) => {
+          const [x, y, z] = add(point, shift);
+          const phase = i * 2.399963;
+          const world = drift ? [x + drift * Math.cos(phase), y + drift * Math.sin(phase), z] : [x, y, z];
+          const screen = project(world);
+          if (screen[0] < -3 || screen[0] > width + 3 || screen[1] < -3 || screen[1] > height + 3) return;
+          ctx.rect(screen[0] - size / 2, screen[1] - size / 2, size, size);
+          if (i % 6 === 0) {
+            sparks.push(screen);
+            hitTargets.push({ key: part.id, at: screen, depth: dot(world, front) });
+          }
+        });
+        ctx.fill();
+        if (!faded) {
+          ctx.globalAlpha = selected ? 0.6 : 0.28;
+          ctx.beginPath();
+          for (const [x, y] of sparks) ctx.rect(x - 1.3, y - 1.3, 2.6, 2.6);
+          ctx.fill();
+        }
+        if (selected) selectedTag = { label: part.label, at: project(add(part.center, shift)) };
+      }
+      ctx.restore();
+      if (selectedTag) {
+        const [x, y] = selectedTag.at;
+        tag(selectedTag.label, [x + 10, y - 10], true);
+      }
+    }
+
     function drawMechanism(mechanism) {
       const { topology, kind, legs, center } = mechanism;
       const valid = kind === 'valid';
@@ -400,6 +453,10 @@ function createStudioView(canvas, onSelect) {
 
   function fit() {
     if (!scene) return;
+    if (particleParts?.length) {
+      fitPoints(particleParts.flatMap(part => part.points));
+      return;
+    }
     const points = scene.chains.flatMap(chain => chain.segments.flatMap(s => [s.origin, s.actuator, s.end]));
     for (const {segments} of scene.chains) {
       for (const segment of segments) {
@@ -419,6 +476,10 @@ function createStudioView(canvas, onSelect) {
       }
     }
     if (workspace) points.push(...workspace.points);
+    fitPoints(points);
+  }
+
+  function fitPoints(points) {
     const ranges = [0, 1, 2].map(i => [Math.min(...points.map(p => p[i])), Math.max(...points.map(p => p[i]))]);
     camera.center = ranges.map(([low, high]) => (low + high) / 2);
     camera.radius = Math.max(135, Math.hypot(...ranges.map(([low, high]) => high - low)) * 0.57);
@@ -426,12 +487,43 @@ function createStudioView(canvas, onSelect) {
     draw();
   }
 
-  function update(result, shouldFit = false, selection = '', reachable = null) {
+  function update(result, shouldFit = false, selection = '', reachable = null, parts = null) {
     scene = result;
     workspace = reachable;
     inspected = selection;
+    particleParts = parts;
+    if (!parts) {
+      cancelAnimationFrame(transition);
+      transition = undefined;
+      separation = 0;
+    }
     if (shouldFit) fit();
     else draw();
+  }
+
+  function selectParticle(key) {
+    inspected = key;
+    draw();
+  }
+
+  function setExploded(exploded) {
+    cancelAnimationFrame(transition);
+    transition = undefined;
+    const target = Number(exploded);
+    if (reducedMotion.matches) {
+      separation = target;
+      draw();
+      return;
+    }
+    const from = separation, started = performance.now();
+    function frame(now) {
+      const progress = Math.min(1, (now - started) / 560);
+      const eased = progress * progress * (3 - 2 * progress);
+      separation = from + (target - from) * eased;
+      draw();
+      transition = progress < 1 ? requestAnimationFrame(frame) : undefined;
+    }
+    transition = requestAnimationFrame(frame);
   }
 
   function orient(view) {
@@ -465,7 +557,7 @@ function createStudioView(canvas, onSelect) {
     const hits=hitTargets.map(hit=>({
       ...hit,distance:Math.hypot(...subtract(hit.at,target))
     })).filter(hit=>hit.distance<17).sort((a,b)=>a.distance-b.distance || b.depth-a.depth);
-    onSelect(hits[0]?.key??'');
+    (particleParts ? onParticleSelect : onSelect)(hits[0]?.key??'');
   });
   canvas.addEventListener('lostpointercapture', () => drag = undefined);
   function zoomBy(factor) {
@@ -488,5 +580,5 @@ function createStudioView(canvas, onSelect) {
     draw();
   });
   new ResizeObserver(draw).observe(canvas);
-  return { update, orient, zoomBy };
+  return { update, orient, zoomBy, setExploded, selectParticle };
 }
