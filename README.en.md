@@ -1,0 +1,78 @@
+# RoboLab 2.0 · Interactive Robotics Lab
+
+[简体中文](README.md) · **English**
+
+Configure a robot arm in your browser, see how its joints change the end-effector pose, and use pick-and-place examples to check target reachability and joint limits. Both workbenches run directly in the browser.
+
+[Open the 3D Mechanism Workbench](https://joy-423.github.io/robot-ik-lab/studio.html) · [Open the Inverse Kinematics Lab](https://joy-423.github.io/robot-ik-lab/)
+
+To work offline, download and extract the repository, then open `studio.html` or `index.html` in a browser. The workbenches and screenshots use Chinese interface labels.
+
+## 3D Mechanism Workbench
+
+### Serial arm
+
+Configure up to eight active joints. The third joint is prismatic (P) by default. Move its slider to see the fixed guide rail, the carriage, and the connected downstream links. Revolute joints (R) rotate about an axis fixed in the joint housing. Use **− / +** to zoom and **Fit (适应)** to frame the mechanism.
+
+![Serial arm with revolute joints, a fixed guide rail, a moving carriage, and the Record Position button](assets/studio-serial.png)
+
+### Delta parallel robot
+
+Three driven arms are mounted on the overhead base. Each arm connects to the moving platform through a pair of 212 mm rods. The platform translates along X, Y, and Z. Set the arm angles to 45°, 25°, and 25° to see the platform move sideways and down while all six rods keep their length. At 70°, −30°, and −30°, the sphere intersection lies outside the supported suspended configuration, which requires the platform to sit below the base and all three elbows.
+
+![Delta platform with three driven arms, three pairs of rods, and the Record Position button](assets/studio-delta.png)
+
+### Stewart platform
+
+Adjust X, Y, Z, roll, pitch, and yaw. The results panel shows the required distance between the two attachment points of each leg. At the neutral pose, all six legs measure approximately 266.4 mm. Set Z to 280 mm and both roll and pitch to 30° to inspect the requested pose and see which legs fall outside their 210–320 mm stroke.
+
+![Tilted Stewart platform with all six legs within stroke and the Record Position button visible](assets/studio-stewart.png)
+
+The **Loop Closure Exercise (闭环误差练习)** uses an explicit branch model with fixed base stations to show how different branch displacements affect the fitting residual. A dashed outline marks the fitted platform when the residual exceeds the tolerance.
+
+All four modes export JSON reports. In the Delta report, `rodLengthMm` is the nominal rod length. The `rods` field groups the two rods in each of the three branches and reports their measured `lengthMm` and `absoluteErrorMm`. For an invalid pose, `rods` is `null`. The legacy `rodsMm` field still contains pairs of absolute errors, with `null` for each unavailable branch.
+
+CSV exports contain sampled reachable positions for the serial arm, Delta robot, or Stewart platform, or the endpoints of synchronized travel for the loop closure exercise. For Delta, the workbench samples the three drive angles and keeps supported suspended configurations. For Stewart, it holds roll, pitch, and yaw fixed and samples XYZ positions where all six legs stay within stroke. The workbench checks geometry and stroke limits. Collision and dynamics are outside its scope.
+
+Click **Record Position (记录当前位置)** and adjust the same mechanism to compare the change along each axis and the straight-line displacement. On mobile, use **View Pose (查看位姿)** and **Adjust Mechanism (调节机构)** to move between the panels.
+
+### Particle interaction
+
+Turn on **Particle Mode (粒子模式)** in the 3D view toolbar to see surface particles follow the current configuration of the serial arm, Delta robot, Stewart platform, or loop closure exercise. Click the particles or use **Highlight Part (高亮部件)** to select a part. Use **Explode (拆解)** and **Reassemble (聚合)** to compare part positions. The joint and platform controls remain active. Exploding the view changes the displayed positions only.
+
+Drag or use the arrow keys to rotate the view. Zoom with the mouse wheel or **− / +**. Particle mode works offline. Return to the regular view to see the reachable workspace. CSV always exports the reachable position samples. The explode and reassemble interaction was inspired by [MechLab](https://github.com/zxy041013/mech-particle-lab).
+
+### Mechanism references
+
+- The serial arm's joints and links draw on the Panda arm. [MoveIt Panda diagrams](https://moveit.picknik.ai/humble/doc/tutorials/quickstart_in_rviz/quickstart_in_rviz_tutorial.html) · [Panda model in MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie/tree/main/franka_emika_panda)
+- The Delta robot uses overhead driven arms and pairs of fixed-length rods. The Stewart platform computes six leg lengths from a requested pose. [ABB Delta product images](https://one.robotics.abb.com/en/robots/p/IRB-360) · [MathWorks Stewart platform model](https://www.mathworks.com/help/sm/ug/stewart-platform.html) · [Gazebo closed-loop four-bar example](https://get.gazebosim.org/tutorials?tut=kinematic_loop)
+
+## Inverse Kinematics Lab
+
+Drag the target on the main page and compare joint angles and playback eligibility for solutions A and B. On narrow screens, use **Compare A/B (比较 A/B)** and **Back to Target View (返回目标图)**. Three target presets are available. The calculation steps, Jacobian, and per-joint transforms update with the model, target, and selected solution. Expand **Trajectory Validation and Joint Limits (轨迹验证与关节限位)** to replay the pick-and-place examples, adjust limits, and export reports.
+
+The reachable workspace is visible by default. For the planar two-joint arm, the blue arcs are computed from the current joint limits. The dashed curves show the inner and outer geometric boundaries when the joints can rotate fully. Other planar configurations and the spatial XYZ model sample forward kinematics within the joint limits. The blue points in the spatial view are an axonometric projection of XYZ positions.
+
+| Example | What to try |
+| --- | --- |
+| Normal pick and place | Click **Play Trajectory (回放轨迹)** to watch the motion from the starting joint angles to the target pose. Drag the progress slider to inspect the end-effector position at any time. |
+| Joint limit exceeded | Inspect the target solution and the joints outside their limits. Playback is disabled for that solution. Switch between A and B to compare them. |
+| Unreachable target | Compare the target with the geometric workspace. Open **View Calculations and Matrices (查看计算过程与矩阵)** to check the reachable radius and the forward kinematics and Jacobian at the starting pose. |
+
+![A/B inverse kinematics comparison and joint-limited workspace arcs for a planar two-joint arm](assets/trajectory.png)
+
+![Projected end-effector samples for the current spatial joint axes and limits](assets/trajectory-spatial.png)
+
+The planar two-joint arm uses an analytical solution based on the law of cosines. Other models use damped least squares to solve for end-effector position. The numerical solver prioritizes solutions within the joint limits. While dragging, it starts from the last pose that passed the limit check when one is available. A geometrically unreachable target and a numerical solve that failed to converge have separate statuses.
+
+When two links of equal length fold to the origin, the geometry has infinitely many solutions. Joint-limit checks distinguish zero, one, or a continuous range of valid poses. The validation report records these cases as `none`, `one`, or `continuous` in `legalPoses`.
+
+Playback interpolates in joint space and checks the configured angle limits. Collision, dynamics, and real hardware control are outside the scope of the simulation. The 3D workbench's loop closure exercise exports travel endpoints when the branches can move vertically in sync while satisfying the closure constraint.
+
+## Local tests
+
+```sh
+node --test
+```
+
+The tests cover serial poses, trajectory limits, loop closure error, fixed-length Delta rods, Stewart leg stroke, and particle part geometry.

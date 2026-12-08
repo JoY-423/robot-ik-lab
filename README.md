@@ -1,5 +1,7 @@
 # RoboLab 2.0 · 机器人交互实验室
 
+**简体中文** · [English](README.en.md)
+
 在浏览器里配置机械臂，观察关节如何改变末端位姿，再用取放示例检查目标是否可达、关节是否超限。项目包含两个工作台，网页可直接运行。
 
 [打开三维机构工作台](https://joy-423.github.io/robot-ik-lab/studio.html) · [打开逆运动学实验](https://joy-423.github.io/robot-ik-lab/)
@@ -73,4 +75,4 @@ CSV 提供串联、Delta 或 Stewart 的可达位置样本，或闭环误差练�
 node --test
 ```
 
-测试覆盖串联位姿、轨迹限位、闭环误差、Delta 定长拉杆和 Stewart 支链行程。
+测试覆盖串联位姿、轨迹限位、闭环误差、Delta 定长拉杆、Stewart 支链行程和粒子部件几何。
