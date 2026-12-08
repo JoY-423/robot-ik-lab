@@ -59,3 +59,37 @@ test('Stewart and the closure exercise expose distinct platform and leg parts', 
   checkParts(parts);
   assert.equal(part(parts, 'platform').label, '动平台');
 });
+
+test('section edges stay on the selected X, Y or Z plane and keep either side', () => {
+  const parts = particles.build(serial(50));
+  const ranges = particles.bounds(parts);
+  for (const [axis, [low, high]] of ranges.entries()) {
+    assert.ok(low < high);
+    const value = (low + high) / 2;
+    const cut = { axis, value, reverse: false };
+    const edges = parts.flatMap(item => particles.section(item, cut));
+    assert.ok(edges.length > 0);
+    assert.ok(edges.flat().every(vertex => Math.abs(vertex[axis] - value) < 1e-7));
+    const rangesExclude = parts.flatMap(item => particles.section(item, { axis, value: high + 1 }));
+    assert.equal(rangesExclude.length, 0);
+
+    const below = [0,0,0], above = [0,0,0], at = [0,0,0];
+    below[axis] = value - 1;
+    above[axis] = value + 1;
+    at[axis] = value;
+    assert.deepEqual([below, above, at].map(p => particles.kept(p, cut)), [true, false, true]);
+    assert.deepEqual([below, above, at].map(p => particles.kept(p, { ...cut, reverse: true })), [false, true, true]);
+  }
+});
+
+test('an axial cut through a link recovers its circular edge and handles a coplanar cap', () => {
+  const scene = studio.evaluate({
+    topology: 'serial', wrist: [{ type: 'R', axis: 'Z', value: 0, length: 104 }]
+  });
+  const link = part(particles.build(scene), 'joint-0-0');
+  for (const value of [50, 104]) {
+    const edges = particles.section(link, { axis: 0, value });
+    assert.equal(edges.length, 16);
+    assert.ok(edges.flat().every(([x,y,z]) => Math.abs(x - value) < 1e-7 && Math.abs(Math.hypot(y,z) - 9) < 1e-7));
+  }
+});

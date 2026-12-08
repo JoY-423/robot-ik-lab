@@ -42,6 +42,8 @@ CSV 提供串联、Delta 或 Stewart 的可达位置样本，或闭环误差练�
 
 拖动或按方向键旋转，用滚轮或 **−／＋** 缩放。粒子模式支持离线打开。切回常规视图可继续查看可达空间，CSV 导出始终使用可达位置样本。粒子拆解与聚合交互参考了 [MechLab](https://github.com/zxy041013/mech-particle-lab)。
 
+用 **样式** 切换表面粒子、工程蓝图或星云粒子。打开 **剖切** 后可选 X、Y 或 Z 轴，并移动剖切面。读数以基座坐标系的毫米值显示，金色线标出模型截边。点 **反向保留** 可查看另一侧。拆解时截边会随所属部件移动。剖切只影响粒子显示，位姿和导出照常使用完整机构。
+
 ### 机构参考
 
 - 串联机械臂的关节与连杆外形参考了 Panda。 [MoveIt 的 Panda 图示](https://moveit.picknik.ai/humble/doc/tutorials/quickstart_in_rviz/quickstart_in_rviz_tutorial.html) · [MuJoCo Menagerie 的 Panda 模型](https://github.com/google-deepmind/mujoco_menagerie/tree/main/franka_emika_panda)
@@ -75,4 +77,4 @@ CSV 提供串联、Delta 或 Stewart 的可达位置样本，或闭环误差练�
 node --test
 ```
 
-测试覆盖串联位姿、轨迹限位、闭环误差、Delta 定长拉杆、Stewart 支链行程和粒子部件几何。
+测试覆盖串联位姿、轨迹限位、闭环误差、Delta 定长拉杆、Stewart 支链行程、粒子部件几何和三轴剖切。

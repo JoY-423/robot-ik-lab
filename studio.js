@@ -25,6 +25,7 @@
   };
   let topology = 'serial', model = configurations.serial, inspected = '', workspaceVisible = true;
   let particleMode = false, particlePart = '', exploded = false;
+  let particleRanges, particleCutEnabled = false, particleCutReverse = false;
   let workspaceKey, cachedWorkspace, currentReport, referencePosition;
   const view = createStudioView($('robot-view'), inspectJoint, selectParticle);
   const particleSelect = $('particle-part');
@@ -105,6 +106,24 @@
     view.selectParticle(key);
   }
 
+  function particleDisplay() {
+    const style = $('particle-style').value;
+    $('robot-view').dataset.particleStyle = style;
+    if (!particleCutEnabled) return { style, cut: null };
+    const axis = Number($('particle-cut-axis').value);
+    const slider = $('particle-cut-position');
+    const [low, high] = particleRanges[axis];
+    const value = low + (high - low) * slider.valueAsNumber / 100;
+    const display = `${'XYZ'[axis]} ${particleCutReverse ? '≥' : '≤'} ${format(value, 1)} mm`;
+    $('particle-cut-value').textContent = display;
+    slider.setAttribute('aria-valuetext', display);
+    return { style, cut: { axis, value, reverse: particleCutReverse, ranges: particleRanges } };
+  }
+
+  function updateParticleDisplay() {
+    view.setParticleDisplay(particleDisplay());
+  }
+
   function renderView(result, fit) {
     $('inspect-bar').hidden = particleMode || Boolean(result.mechanism);
     $('view-help').textContent = (particleMode ? '点击粒子或从下拉框选部件。拆解仅改变显示。'
@@ -122,7 +141,8 @@
     }
     if (!parts.some(part => part.id === particlePart)) particlePart = '';
     particleSelect.value = particlePart;
-    view.update(result, fit, particlePart, workspace, parts);
+    particleRanges = StudioParticles.bounds(parts);
+    view.update(result, fit, particlePart, workspace, { parts, ...particleDisplay() });
   }
 
   function countSelect(id, label, current, min, max, action, group = '') {
@@ -458,6 +478,7 @@
     event.currentTarget.setAttribute('aria-pressed', String(particleMode));
     $('robot-view').dataset.viewMode = particleMode ? 'particles' : 'solid';
     $('particle-controls').hidden = !particleMode;
+    $('particle-cut-panel').hidden = !particleMode || !particleCutEnabled;
     $('workspace-toggle').hidden = particleMode;
     $('particle-explode').textContent = '拆解';
     renderPose(true);
@@ -468,6 +489,20 @@
     view.setExploded(exploded);
   });
   particleSelect.addEventListener('change', () => selectParticle(particleSelect.value));
+  $('particle-style').addEventListener('change', updateParticleDisplay);
+  $('particle-cut-toggle').addEventListener('click', event => {
+    particleCutEnabled = !particleCutEnabled;
+    event.currentTarget.setAttribute('aria-pressed', String(particleCutEnabled));
+    $('particle-cut-panel').hidden = !particleCutEnabled;
+    updateParticleDisplay();
+  });
+  $('particle-cut-axis').addEventListener('change', updateParticleDisplay);
+  $('particle-cut-position').addEventListener('input', updateParticleDisplay);
+  $('particle-cut-reverse').addEventListener('click', event => {
+    particleCutReverse = !particleCutReverse;
+    event.currentTarget.setAttribute('aria-pressed', String(particleCutReverse));
+    updateParticleDisplay();
+  });
   $('export-pose').addEventListener('click', () => {
     download('RoboLab-位姿报告.json', JSON.stringify(currentReport, null, 2), 'application/json');
   });

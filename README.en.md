@@ -42,6 +42,8 @@ Turn on **Particle Mode (粒子模式)** in the 3D view toolbar to see surface p
 
 Drag or use the arrow keys to rotate the view. Zoom with the mouse wheel or **− / +**. Particle mode works offline. Return to the regular view to see the reachable workspace. CSV always exports the reachable position samples. The explode and reassemble interaction was inspired by [MechLab](https://github.com/zxy041013/mech-particle-lab).
 
+Use **Style (样式)** to switch between Surface Particles, Engineering Blueprint, and Nebula Particles. Enable **Section (剖切)**, choose X, Y, or Z, and move the cutting plane. The readout gives the plane's coordinate in millimeters in the base frame. Gold lines mark the section edges. Click **Reverse Kept Side (反向保留)** to inspect the other side. In the exploded view, section edges move with their parts. Sectioning changes the particle display only. Pose calculations and exports still use the complete mechanism.
+
 ### Mechanism references
 
 - The serial arm's joints and links draw on the Panda arm. [MoveIt Panda diagrams](https://moveit.picknik.ai/humble/doc/tutorials/quickstart_in_rviz/quickstart_in_rviz_tutorial.html) · [Panda model in MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie/tree/main/franka_emika_panda)
@@ -75,4 +77,4 @@ Playback interpolates in joint space and checks the configured angle limits. Col
 node --test
 ```
 
-The tests cover serial poses, trajectory limits, loop closure error, fixed-length Delta rods, Stewart leg stroke, and particle part geometry.
+The tests cover serial poses, trajectory limits, loop closure error, fixed-length Delta rods, Stewart leg stroke, particle part geometry, and three-axis sectioning.

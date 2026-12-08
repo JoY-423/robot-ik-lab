@@ -8,10 +8,19 @@ const StudioParticles = (() => {
   const mix = (a, b, t) => add(a, scale(subtract(b, a), t));
   const axialSpan = (center, axis, halfLength) => [-halfLength, halfLength].map(offset => add(center, scale(axis, offset)));
 
+  function prismFaces(outline, offset) {
+    const opposite = outline.map(point => add(point, offset));
+    const sides = outline.map((point, i) => {
+      const next = (i + 1) % outline.length;
+      return [point, outline[next], opposite[next], opposite[i]];
+    });
+    return [outline, opposite, ...sides];
+  }
+
   function cylinder(start, end, radius) {
     const axis = subtract(end, start);
     const length = Math.hypot(...axis);
-    if (length < 1e-6) return [];
+    if (length < 1e-6) return { points: [], faces: [] };
     const along = scale(axis, 1 / length);
     const side = direction(cross(along, Math.abs(along[2]) > 0.8 ? [1,0,0] : [0,0,1]));
     const up = cross(along, side);
@@ -25,7 +34,7 @@ const StudioParticles = (() => {
         points.push(add(center, add(scale(side, radius * Math.cos(angle)), scale(up, radius * Math.sin(angle)))));
       }
     }
-    return points;
+    return { points, faces: prismFaces(points.slice(0, count), axis) };
   }
 
   function plate(outline, thickness) {
@@ -40,13 +49,15 @@ const StudioParticles = (() => {
         for (let ring = 1; ring < 6; ring++) points.push(mix(center, rim, ring / 6));
       }
     });
-    return points;
+    return { points, faces: prismFaces(outline, thickness) };
   }
 
   function build(scene) {
     const parts = [];
-    function part(id, label, color, points) {
-      if (points.length) parts.push({ id, label, color, points, center: average(points) });
+    function part(id, label, color, ...shapes) {
+      const points = shapes.flatMap(shape => shape.points);
+      const faces = shapes.flatMap(shape => shape.faces);
+      if (points.length) parts.push({ id, label, color, points, faces, center: average(points) });
     }
     function rod(id, label, color, start, end, radius) {
       part(id, label, color, cylinder(start, end, radius));
@@ -59,7 +70,7 @@ const StudioParticles = (() => {
       mechanism.legs.forEach((leg, i) => {
         rod(`arm-${i}`, `主动臂 ${i+1}`, palette[i], leg.base, leg.elbow, 9);
         if (leg.mounts) part(`rods-${i}`, `支链 ${i+1} 双拉杆`, palette[i],
-          leg.mounts.flatMap((mount, side) => cylinder(leg.elbowPair[side], mount, 3)));
+          ...leg.mounts.map((mount, side) => cylinder(leg.elbowPair[side], mount, 3)));
       });
       if (valid) {
         const [x,y] = mechanism.center;
@@ -73,10 +84,8 @@ const StudioParticles = (() => {
       mechanism.legs.forEach((leg, i) => {
         const sleeveEnd = mix(leg.base, leg.mount, 0.64);
         const color = leg.withinStroke ? palette[i] : '#ffa58e';
-        part(`leg-${i}`, `支链 ${i+1}`, color, [
-          ...cylinder(leg.base, sleeveEnd, valid ? 10 : 3),
-          ...cylinder(sleeveEnd, leg.mount, valid ? 5 : 3)
-        ]);
+        part(`leg-${i}`, `支链 ${i+1}`, color,
+          cylinder(leg.base, sleeveEnd, valid ? 10 : 3), cylinder(sleeveEnd, leg.mount, valid ? 5 : 3));
       });
       part('platform', valid ? '动平台' : '请求位姿', valid ? palette[0] : '#ffa58e',
         plate(mechanism.platformOutline, mechanism.rotation.map(row => -11 * row[2])));
@@ -90,10 +99,8 @@ const StudioParticles = (() => {
           const label = platform ? `支链 ${group+1} · J${index+1}` : `J${index+1}`;
           const color = palette[(platform ? group : index) % palette.length];
           const housing = axialSpan(actuator, axis, type === 'P' ? 12 : 16);
-          part(id, type === 'P' ? `${label} 滑块与连杆` : `${label} 转动关节与连杆`, color, [
-            ...cylinder(...housing, 13),
-            ...cylinder(actuator, end, 9)
-          ]);
+          part(id, type === 'P' ? `${label} 滑块与连杆` : `${label} 转动关节与连杆`, color,
+            cylinder(...housing, 13), cylinder(actuator, end, 9));
           if (type === 'P') {
             const guide = axialSpan(origin, axis, jointRange({ type }) + (platform ? 0 : 18));
             rod(`${id}-guide`, `${label} 固定导轨`, '#92c6e2', ...guide, platform ? 4 : 6);
@@ -118,6 +125,46 @@ const StudioParticles = (() => {
     return parts;
   }
 
-  return { build };
+  function bounds(parts) {
+    const ranges = [[Infinity, -Infinity], [Infinity, -Infinity], [Infinity, -Infinity]];
+    for (const part of parts) {
+      const vertices = part.points.concat(part.faces.flat());
+      for (const point of vertices) point.forEach((value, axis) => {
+        const range = ranges[axis];
+        range[0] = Math.min(range[0], value);
+        range[1] = Math.max(range[1], value);
+      });
+    }
+    return parts.length ? ranges : [[0, 0], [0, 0], [0, 0]];
+  }
+
+  const cutTolerance = 1e-7;
+  function kept(point, { axis, value, reverse }) {
+    return reverse ? point[axis] >= value - cutTolerance : point[axis] <= value + cutTolerance;
+  }
+
+  function section(part, { axis, value }) {
+    const segments = [];
+    for (const face of part.faces) {
+      const distances = face.map(point => {
+        const distance = point[axis] - value;
+        return Math.abs(distance) < cutTolerance ? 0 : distance;
+      });
+      // Adjacent faces provide the boundary when a face itself lies on the plane.
+      if (distances.every(distance => distance === 0)) continue;
+      const hits = [];
+      face.forEach((point, i) => {
+        const next = (i + 1) % face.length;
+        const from = distances[i], to = distances[next];
+        if (from === 0) hits.push(point);
+        if (from * to < 0) hits.push(mix(point, face[next], from / (from - to)));
+      });
+      const a = hits[0], b = hits[hits.length - 1];
+      if (hits.length >= 2 && Math.hypot(...subtract(a, b)) > cutTolerance) segments.push([a, b]);
+    }
+    return segments;
+  }
+
+  return { build, bounds, kept, section };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = StudioParticles;

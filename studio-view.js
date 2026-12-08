@@ -8,9 +8,14 @@ function createStudioView(canvas, onSelect, onParticleSelect) {
   const carriageHalfLength = 12;
   const rotaryHousingHalfLength = 16;
   const railAllowance = carriageHalfLength + 6;
+  const particleStyles = {
+    surface: { size: 1.45, opacity: 0.86, spark: 1.2, glow: 0.35 },
+    blueprint: { size: 1.05, opacity: 0.74, spark: 0.85, glow: 0.25 },
+    nebula: { size: 1.8, opacity: 0.62, spark: 2.25, glow: 0.16 }
+  };
   const camera = { yaw: 0.72, pitch: 0.5, zoom: 1, center: [0, 0, 100], radius: 230 };
   let scene, workspace, drag, inspected = '', hitTargets = [];
-  let particleParts = null, separation = 0, transition;
+  let particleParts = null, particleStyle = 'surface', particleCut = null, separation = 0, transition;
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
   function basis() {
@@ -164,7 +169,7 @@ function createStudioView(canvas, onSelect, onParticleSelect) {
     const extent=Math.max(camera.radius,240)+100;
     const step=extent>600?100:50;
     const range=Math.ceil(extent/step)*step;
-    if (particleParts) ctx.globalAlpha = 0.52;
+    if (particleParts) ctx.globalAlpha = particleStyle === 'blueprint' ? 0.78 : 0.46;
     for (let tick=-range;tick<=range;tick+=step) {
       line(project([-range,tick,0]),project([range,tick,0]),tick===0?'#6c5764':'#2b4052');
       line(project([tick,-range,0]),project([tick,range,0]),tick===0?'#456c67':'#2b4052');
@@ -351,24 +356,41 @@ function createStudioView(canvas, onSelect, onParticleSelect) {
 
     function drawParticles() {
       hitTargets = [];
-      const drift = 64 * separation * (1 - separation);
+      const style = particleStyles[particleStyle];
+      const drift = particleCut ? 0 : 64 * separation * (1 - separation);
+      const edges = [];
       let selectedTag;
+      if (particleCut && separation === 0) {
+        const { axis, value, ranges } = particleCut;
+        const [u, v] = [0, 1, 2].filter(index => index !== axis);
+        const frame = [[0,0], [1,0], [1,1], [0,1]].map(([i,j]) => {
+          const point = [];
+          point[axis] = value;
+          point[u] = ranges[u][i] + (i ? 12 : -12);
+          point[v] = ranges[v][j] + (j ? 12 : -12);
+          return project(point);
+        });
+        polygon(frame, '#d9a35b15', '#e6b36870');
+      }
       ctx.save();
       for (const part of particleParts) {
         const selected = part.id === inspected;
         const faded = Boolean(inspected) && !selected;
         const shift = scale(part.separation, separation);
         const sparks = [];
-        const size = selected ? 1.85 : 1.4;
-        ctx.fillStyle = part.color;
-        ctx.globalAlpha = faded ? 0.21 : 0.83;
+        const size = style.size + (selected ? 0.45 : 0);
+        let visiblePoint;
+        ctx.fillStyle = particleStyle === 'blueprint' ? (selected ? '#ffe4a9' : '#91d8ff') : part.color;
+        ctx.globalAlpha = faded ? 0.21 : selected ? 0.98 : style.opacity;
         ctx.beginPath();
         part.points.forEach((point, i) => {
+          if (particleCut && !StudioParticles.kept(point, particleCut)) return;
           const [x, y, z] = add(point, shift);
           const phase = i * 2.399963;
           const world = drift ? [x + drift * Math.cos(phase), y + drift * Math.sin(phase), z] : [x, y, z];
           const screen = project(world);
           if (screen[0] < -3 || screen[0] > width + 3 || screen[1] < -3 || screen[1] > height + 3) return;
+          visiblePoint ??= screen;
           ctx.rect(screen[0] - size / 2, screen[1] - size / 2, size, size);
           if (i % 6 === 0) {
             sparks.push(screen);
@@ -377,14 +399,32 @@ function createStudioView(canvas, onSelect, onParticleSelect) {
         });
         ctx.fill();
         if (!faded) {
-          ctx.globalAlpha = selected ? 0.6 : 0.28;
+          ctx.globalAlpha = selected ? 0.48 : style.glow;
           ctx.beginPath();
-          for (const [x, y] of sparks) ctx.rect(x - 1.3, y - 1.3, 2.6, 2.6);
+          for (const [x, y] of sparks) {
+            ctx.moveTo(x + style.spark, y);
+            ctx.arc(x, y, style.spark, 0, Math.PI * 2);
+          }
           ctx.fill();
         }
-        if (selected) selectedTag = { label: part.label, at: project(add(part.center, shift)) };
+        if (particleCut) {
+          for (const edge of StudioParticles.section(part, particleCut)) {
+            const world = edge.map(point => add(point, shift));
+            const [a, b] = world.map(project);
+            const mid = scale(add(world[0], world[1]), 0.5);
+            const at = project(mid);
+            visiblePoint ??= at;
+            edges.push({ a, b, faded });
+            hitTargets.push({ key: part.id, at, depth: dot(mid, front) });
+          }
+        }
+        if (selected && visiblePoint) {
+          const centerVisible = !particleCut || StudioParticles.kept(part.center, particleCut);
+          selectedTag = { label: part.label, at: centerVisible ? project(add(part.center, shift)) : visiblePoint };
+        }
       }
       ctx.restore();
+      for (const { a, b, faded } of edges) line(a, b, faded ? '#edb36b78' : '#ffd28a', faded ? 1 : 1.65);
       if (selectedTag) {
         const [x, y] = selectedTag.at;
         tag(selectedTag.label, [x + 10, y - 10], true);
@@ -487,12 +527,14 @@ function createStudioView(canvas, onSelect, onParticleSelect) {
     draw();
   }
 
-  function update(result, shouldFit = false, selection = '', reachable = null, parts = null) {
+  function update(result, shouldFit = false, selection = '', reachable = null, particle = null) {
     scene = result;
     workspace = reachable;
     inspected = selection;
-    particleParts = parts;
-    if (!parts) {
+    particleParts = particle?.parts ?? null;
+    particleStyle = particle?.style ?? 'surface';
+    particleCut = particle?.cut ?? null;
+    if (!particle) {
       cancelAnimationFrame(transition);
       transition = undefined;
       separation = 0;
@@ -503,6 +545,12 @@ function createStudioView(canvas, onSelect, onParticleSelect) {
 
   function selectParticle(key) {
     inspected = key;
+    draw();
+  }
+
+  function setParticleDisplay({ style, cut }) {
+    particleStyle = style;
+    particleCut = cut;
     draw();
   }
 
@@ -580,5 +628,5 @@ function createStudioView(canvas, onSelect, onParticleSelect) {
     draw();
   });
   new ResizeObserver(draw).observe(canvas);
-  return { update, orient, zoomBy, setExploded, selectParticle };
+  return { update, orient, zoomBy, setExploded, selectParticle, setParticleDisplay };
 }
