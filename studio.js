@@ -23,9 +23,11 @@
       home: StewartRobot.homePose, values: StewartRobot.homePose.slice()
     }
   };
+  const stewartDemoPose = [20, -15, 250, 15, -12, 18];
   let topology = 'serial', model = configurations.serial, inspected = '', workspaceVisible = true;
-  let particleMode = false, particlePart = '', exploded = false;
+  let particleMode = false, particlePart = '', particleIsolated = false, exploded = false;
   let particleRanges, particleCutEnabled = false, particleCutReverse = false;
+  let particleCutProgress = 50, cutScanFrame, cutScanDirection = 1, cutScanLast = 0;
   let workspaceKey, cachedWorkspace, currentReport, referencePosition;
   const view = createStudioView($('robot-view'), inspectJoint, selectParticle);
   const particleSelect = $('particle-part');
@@ -100,24 +102,74 @@
     renderPose();
   }
 
+  function syncIsolateButton() {
+    const button = $('particle-isolate');
+    if (!particlePart) particleIsolated = false;
+    button.disabled = !particlePart;
+    button.setAttribute('aria-pressed', String(particleIsolated));
+    button.textContent = particleIsolated ? '恢复整机' : '仅看此件';
+  }
+
+  function syncCutScanButton() {
+    const scanning = cutScanFrame !== undefined;
+    const button = $('particle-cut-scan');
+    button.setAttribute('aria-pressed', String(scanning));
+    button.textContent = scanning ? '暂停扫描' : '自动扫描';
+  }
+
+  function stopCutScan() {
+    if (cutScanFrame !== undefined) {
+      cancelAnimationFrame(cutScanFrame);
+      cutScanFrame = undefined;
+    }
+    cutScanLast = 0;
+    syncCutScanButton();
+  }
+
+  function startCutScan() {
+    if (!particleMode || !particleCutEnabled || cutScanFrame !== undefined) return;
+    if (particleCutProgress >= 99.5) cutScanDirection = -1;
+    else if (particleCutProgress <= 0.5) cutScanDirection = 1;
+    cutScanLast = performance.now();
+    function step(now) {
+      if (!particleMode || !particleCutEnabled) {
+        stopCutScan();
+        return;
+      }
+      const dt = Math.min(0.1, Math.max(0, (now - cutScanLast) / 1000));
+      cutScanLast = now;
+      const next = StudioParticles.advanceScan(particleCutProgress, cutScanDirection, dt);
+      particleCutProgress = next.progress;
+      cutScanDirection = next.direction;
+      $('particle-cut-position').value = particleCutProgress.toFixed(1);
+      updateParticleDisplay();
+      cutScanFrame = requestAnimationFrame(step);
+    }
+    cutScanFrame = requestAnimationFrame(step);
+    syncCutScanButton();
+  }
+
   function selectParticle(key) {
     particlePart = key;
+    if (!key) particleIsolated = false;
     particleSelect.value = key;
-    view.selectParticle(key);
+    syncIsolateButton();
+    view.selectParticle(key, particleIsolated);
   }
 
   function particleDisplay() {
     const style = $('particle-style').value;
     $('robot-view').dataset.particleStyle = style;
-    if (!particleCutEnabled) return { style, cut: null };
+    const isolated = Boolean(particleIsolated && particlePart);
+    if (!particleCutEnabled) return { style, cut: null, isolated };
     const axis = Number($('particle-cut-axis').value);
     const slider = $('particle-cut-position');
-    const [low, high] = particleRanges[axis];
-    const value = low + (high - low) * slider.valueAsNumber / 100;
+    const [low, high] = (particleRanges ?? [[0, 0], [0, 0], [0, 0]])[axis];
+    const value = low + (high - low) * particleCutProgress / 100;
     const display = `${'XYZ'[axis]} ${particleCutReverse ? '≥' : '≤'} ${format(value, 1)} mm`;
     $('particle-cut-value').textContent = display;
     slider.setAttribute('aria-valuetext', display);
-    return { style, cut: { axis, value, reverse: particleCutReverse, ranges: particleRanges } };
+    return { style, cut: { axis, value, reverse: particleCutReverse, ranges: particleRanges }, isolated };
   }
 
   function updateParticleDisplay() {
@@ -126,7 +178,7 @@
 
   function renderView(result, fit) {
     $('inspect-bar').hidden = particleMode || Boolean(result.mechanism);
-    $('view-help').textContent = (particleMode ? '点击粒子或从下拉框选部件。拆解仅改变显示。'
+    $('view-help').textContent = (particleMode ? '点击粒子或下拉选部件，可仅看此件或剖切扫描。视图操作不改计算与导出。'
       : result.mechanism ? '' : '点击关节查看数据。') + '拖动或按方向键旋转，用 −／＋ 或滚轮缩放。';
     const workspace = visibleWorkspace();
     if (!particleMode) {
@@ -139,8 +191,12 @@
       part.id !== options[i].value || part.label !== options[i].text)) {
       particleSelect.replaceChildren(new Option('整机', ''), ...parts.map(part => new Option(part.label, part.id)));
     }
-    if (!parts.some(part => part.id === particlePart)) particlePart = '';
+    if (!parts.some(part => part.id === particlePart)) {
+      particlePart = '';
+      particleIsolated = false;
+    }
     particleSelect.value = particlePart;
+    syncIsolateButton();
     particleRanges = StudioParticles.bounds(parts);
     view.update(result, fit, particlePart, workspace, { parts, ...particleDisplay() });
   }
@@ -170,7 +226,9 @@
           <input type="range" data-mechanism-index="${index}" min="${min}" max="${max}" value="${value}"
             aria-label="${label}${unit.trim() === 'mm' ? ' 毫米' : ' 角度'}">
           <output>${value}${unit}</output></label>`;
-      }).join('')}</div>`;
+      }).join('')}</div>${topology === 'stewart'
+        ? '<button type="button" class="demo-trigger" data-action="stewart-cut-demo">六支链剖切示例</button>'
+        : ''}`;
       return;
     }
     const open = preserveGroups ? [...groups.querySelectorAll('details[open]')].map(el => el.dataset.group) : [];
@@ -449,10 +507,47 @@
     renderPose(action === 'length' || workspaceVisible);
   }
 
+  function applyStewartCutDemo() {
+    stopCutScan();
+    if (topology !== 'stewart') referencePosition = null;
+    topology = 'stewart';
+    mechanisms.stewart.values = stewartDemoPose.slice();
+    inspected = '';
+    particleMode = true;
+    particlePart = '';
+    particleIsolated = false;
+    exploded = false;
+    particleCutEnabled = true;
+    particleCutReverse = false;
+    particleCutProgress = 60;
+    cutScanDirection = 1;
+    $('particle-toggle').setAttribute('aria-pressed', 'true');
+    $('robot-view').dataset.viewMode = 'particles';
+    $('particle-controls').hidden = false;
+    $('particle-cut-toggle').setAttribute('aria-pressed', 'true');
+    $('particle-cut-panel').hidden = false;
+    $('particle-cut-axis').value = '2';
+    $('particle-cut-position').value = '60';
+    $('particle-cut-reverse').setAttribute('aria-pressed', 'false');
+    $('workspace-toggle').hidden = true;
+    $('particle-explode').textContent = '拆解';
+    $('particle-explode').setAttribute('aria-pressed', 'false');
+    $('export-status').textContent = '';
+    $('closure-details').open = true;
+    syncIsolateButton();
+    view.setExploded(false);
+    renderConfiguration(false);
+    view.orient('iso');
+    renderPose(true);
+    startCutScan();
+  }
+
   document.querySelectorAll('[data-topology]').forEach(button => button.addEventListener('click', () => {
     if (button.dataset.topology !== topology) {
+      stopCutScan();
       referencePosition = null;
       particlePart = '';
+      particleIsolated = false;
     }
     topology = button.dataset.topology;
     if (configurations[topology]) model = configurations[topology];
@@ -473,7 +568,9 @@
   });
   $('particle-toggle').addEventListener('click', event => {
     particleMode = !particleMode;
+    stopCutScan();
     particlePart = '';
+    particleIsolated = false;
     exploded = false;
     event.currentTarget.setAttribute('aria-pressed', String(particleMode));
     $('robot-view').dataset.viewMode = particleMode ? 'particles' : 'solid';
@@ -481,27 +578,52 @@
     $('particle-cut-panel').hidden = !particleMode || !particleCutEnabled;
     $('workspace-toggle').hidden = particleMode;
     $('particle-explode').textContent = '拆解';
+    $('particle-explode').setAttribute('aria-pressed', 'false');
+    syncIsolateButton();
     renderPose(true);
   });
   $('particle-explode').addEventListener('click', event => {
     exploded = !exploded;
     event.currentTarget.textContent = exploded ? '聚合' : '拆解';
+    event.currentTarget.setAttribute('aria-pressed', String(exploded));
     view.setExploded(exploded);
+  });
+  $('particle-isolate').addEventListener('click', () => {
+    if (!particlePart) return;
+    particleIsolated = !particleIsolated;
+    syncIsolateButton();
+    updateParticleDisplay();
   });
   particleSelect.addEventListener('change', () => selectParticle(particleSelect.value));
   $('particle-style').addEventListener('change', updateParticleDisplay);
   $('particle-cut-toggle').addEventListener('click', event => {
     particleCutEnabled = !particleCutEnabled;
+    if (!particleCutEnabled) stopCutScan();
     event.currentTarget.setAttribute('aria-pressed', String(particleCutEnabled));
     $('particle-cut-panel').hidden = !particleCutEnabled;
     updateParticleDisplay();
   });
   $('particle-cut-axis').addEventListener('change', updateParticleDisplay);
-  $('particle-cut-position').addEventListener('input', updateParticleDisplay);
+  $('particle-cut-position').addEventListener('pointerdown', stopCutScan);
+  for (const eventName of ['input', 'change']) {
+    $('particle-cut-position').addEventListener(eventName, event => {
+      stopCutScan();
+      particleCutProgress = event.target.valueAsNumber;
+      updateParticleDisplay();
+    });
+  }
   $('particle-cut-reverse').addEventListener('click', event => {
     particleCutReverse = !particleCutReverse;
     event.currentTarget.setAttribute('aria-pressed', String(particleCutReverse));
     updateParticleDisplay();
+  });
+  $('particle-cut-scan').addEventListener('click', () => {
+    if (cutScanFrame !== undefined) stopCutScan();
+    else startCutScan();
+  });
+  $('stewart-cut-demo').addEventListener('click', applyStewartCutDemo);
+  config.addEventListener('click', event => {
+    if (event.target.dataset.action === 'stewart-cut-demo') applyStewartCutDemo();
   });
   $('export-pose').addEventListener('click', () => {
     download('RoboLab-位姿报告.json', JSON.stringify(currentReport, null, 2), 'application/json');

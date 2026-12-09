@@ -20,44 +20,87 @@ const StudioParticles = (() => {
   function cylinder(start, end, radius) {
     const axis = subtract(end, start);
     const length = Math.hypot(...axis);
-    if (length < 1e-6) return { points: [], faces: [] };
+    if (length < 1e-6) return { points: [], normals: [], edges: [], wires: [], faces: [] };
     const along = scale(axis, 1 / length);
     const side = direction(cross(along, Math.abs(along[2]) > 0.8 ? [1,0,0] : [0,0,1]));
     const up = cross(along, side);
     const count = radius >= 12 ? 24 : radius >= 6 ? 16 : 10;
     const rows = Math.min(32, Math.max(3, Math.ceil(length / 5)));
-    const points = [];
+    const points = [], normals = [], edges = [], wires = [];
     for (let row = 0; row <= rows; row++) {
       const center = mix(start, end, row / rows);
+      const isCap = row === 0 || row === rows ? 1 : 0;
       for (let i = 0; i < count; i++) {
         const angle = (i + (row % 2) / 2) * 2 * Math.PI / count;
-        points.push(add(center, add(scale(side, radius * Math.cos(angle)), scale(up, radius * Math.sin(angle)))));
+        const radial = add(scale(side, Math.cos(angle)), scale(up, Math.sin(angle)));
+        points.push(add(center, scale(radial, radius)));
+        normals.push(radial);
+        edges.push(isCap);
       }
     }
-    return { points, faces: prismFaces(points.slice(0, count), axis) };
+    const baseRing = points.slice(0, count);
+    const topRing = baseRing.map(point => add(point, axis));
+    const ribStep = Math.max(2, Math.floor(count / 4));
+    for (let i = 0; i < count; i++) {
+      const next = (i + 1) % count;
+      const radial = normals[i];
+      wires.push([baseRing[i], baseRing[next], radial], [topRing[i], topRing[next], radial]);
+      if (i % ribStep === 0) wires.push([baseRing[i], topRing[i], radial]);
+    }
+    return { points, normals, edges, wires, faces: prismFaces(baseRing, axis) };
   }
 
   function plate(outline, thickness) {
     const center = average(outline);
-    const points = [];
+    const depth = Math.hypot(...thickness) || 1;
+    const topNormal = scale(thickness, -1 / depth);
+    const bottomNormal = scale(topNormal, -1);
+    const points = [], normals = [], edges = [], wires = [];
+    const bottomOutline = outline.map(point => add(point, thickness));
     outline.forEach((start, index) => {
-      const end = outline[(index + 1) % outline.length];
-      const steps = Math.max(1, Math.ceil(Math.hypot(...subtract(start, end)) / 8));
+      const next = (index + 1) % outline.length;
+      const end = outline[next];
+      const chord = subtract(end, start);
+      const outwardRaw = subtract(mix(start, end, 0.5), center);
+      const sideNormal = Math.hypot(...outwardRaw) > 1e-6 ? direction(outwardRaw) : topNormal;
+      const topRimNormal = direction(add(sideNormal, topNormal));
+      const bottomRimNormal = direction(add(sideNormal, bottomNormal));
+      wires.push(
+        [start, end, topRimNormal],
+        [bottomOutline[index], bottomOutline[next], bottomRimNormal],
+        [start, bottomOutline[index], sideNormal]
+      );
+      const steps = Math.max(1, Math.ceil(Math.hypot(...chord) / 8));
       for (let i = 0; i < steps; i++) {
         const rim = mix(start, end, i / steps);
         points.push(rim, add(rim, thickness));
-        for (let ring = 1; ring < 6; ring++) points.push(mix(center, rim, ring / 6));
+        normals.push(topRimNormal, bottomRimNormal);
+        edges.push(1, 1);
+        for (let ring = 1; ring < 6; ring++) {
+          const inner = mix(center, rim, ring / 6);
+          points.push(inner);
+          normals.push(topNormal);
+          edges.push(0);
+          if (ring % 2 === 0) {
+            points.push(add(inner, thickness));
+            normals.push(bottomNormal);
+            edges.push(0);
+          }
+        }
       }
     });
-    return { points, faces: prismFaces(outline, thickness) };
+    return { points, normals, edges, wires, faces: prismFaces(outline, thickness) };
   }
 
   function build(scene) {
     const parts = [];
     function part(id, label, color, ...shapes) {
       const points = shapes.flatMap(shape => shape.points);
+      const normals = shapes.flatMap(shape => shape.normals ?? []);
+      const edges = shapes.flatMap(shape => shape.edges ?? []);
+      const wires = shapes.flatMap(shape => shape.wires ?? []);
       const faces = shapes.flatMap(shape => shape.faces);
-      if (points.length) parts.push({ id, label, color, points, faces, center: average(points) });
+      if (points.length) parts.push({ id, label, color, points, normals, edges, wires, faces, center: average(points) });
     }
     function rod(id, label, color, start, end, radius) {
       part(id, label, color, cylinder(start, end, radius));
@@ -165,6 +208,32 @@ const StudioParticles = (() => {
     return segments;
   }
 
-  return { build, bounds, kept, section };
+  function clipSegment(a, b, cut) {
+    if (!cut) return [a, b];
+    const { axis, value, reverse } = cut;
+    const da = reverse ? a[axis] - value : value - a[axis];
+    const db = reverse ? b[axis] - value : value - b[axis];
+    if (da < -cutTolerance && db < -cutTolerance) return null;
+    if (da >= -cutTolerance && db >= -cutTolerance) return [a, b];
+    const hit = mix(a, b, da / (da - db));
+    return da >= -cutTolerance ? [a, hit] : [hit, b];
+  }
+
+  function advanceScan(progress, direction, elapsedSeconds, rate = 22) {
+    let nextDirection = direction < 0 ? -1 : 1;
+    let next = progress + nextDirection * Math.max(0, elapsedSeconds) * rate;
+    while (next > 100 || next < 0) {
+      if (next > 100) {
+        next = 200 - next;
+        nextDirection = -1;
+      } else if (next < 0) {
+        next = -next;
+        nextDirection = 1;
+      }
+    }
+    return { progress: next, direction: nextDirection };
+  }
+
+  return { build, bounds, kept, section, clipSegment, advanceScan };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = StudioParticles;

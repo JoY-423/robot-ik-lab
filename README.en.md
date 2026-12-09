@@ -38,11 +38,13 @@ Click **Record Position (记录当前位置)** and adjust the same mechanism to 
 
 ### Particle interaction
 
-Turn on **Particle Mode (粒子模式)** in the 3D view toolbar to see surface particles follow the current configuration of the serial arm, Delta robot, Stewart platform, or loop closure exercise. Click the particles or use **Highlight Part (高亮部件)** to select a part. Use **Explode (拆解)** and **Reassemble (聚合)** to compare part positions. The joint and platform controls remain active. Exploding the view changes the displayed positions only.
+Turn on **Particle Mode (粒子模式)** in the 3D view toolbar to inspect the current configuration of the serial arm, Delta robot, Stewart platform, or loop closure exercise. Click the particles or use **Highlight Part (高亮部件)** to select a part, then click **Isolate Part (仅看此件)** to hide all other parts for focused explanation. Hidden parts are excluded from canvas hit-testing so they cannot be selected by mistake, and **Restore Full Machine (恢复整机)** brings back the full assembly while keeping the current part selection, camera angle, explosion state, and section cut. Use **Explode (拆解)** and **Reassemble (聚合)** to compare part positions while keeping joint and platform controls active.
 
-Drag or use the arrow keys to rotate the view. Zoom with the mouse wheel or **− / +**. Particle mode works offline. Return to the regular view to see the reachable workspace. CSV always exports the reachable position samples. The explode and reassemble interaction was inspired by [MechLab](https://github.com/zxy041013/mech-particle-lab).
+Use **Style (样式)** to switch among three distinct visual presentations: **Surface Particles (表面粒子)** combines camera-depth shading, surface-normal lighting, and dark silhouette backing so overlapping front and rear parts stay clearly separated; **Engineering Blueprint (工程蓝图)** draws solid front CAD edges, dashed hidden lines, sparse stipple, and part-center crosshairs; **Nebula Particles (星云粒子)** renders additive glowing halos and bright starlight cores.
 
-Use **Style (样式)** to switch between Surface Particles, Engineering Blueprint, and Nebula Particles. Enable **Section (剖切)**, choose X, Y, or Z, and move the cutting plane. The readout gives the plane's coordinate in millimeters in the base frame. Gold lines mark the section edges. Click **Reverse Kept Side (反向保留)** to inspect the other side. In the exploded view, section edges move with their parts. Sectioning changes the particle display only. Pose calculations and exports still use the complete mechanism.
+Enable **Section (剖切)**, choose X, Y, or Z, and either drag the slider or click **Auto Scan (自动扫描)** to sweep the cutting plane back and forth across the mechanism. The base-frame millimeter readout, cutting frame, and gold section edges stay synchronized throughout the scan. Click **Pause Scan (暂停扫描)** or grab the **Section Position (剖切位置)** slider to take over manually, and click **Reverse Kept Side (反向保留)** to inspect the opposite side. Section edges move with exploded or isolated parts, and scanning stops automatically when switching mechanisms, closing sectioning, or leaving particle mode. Click **Six-Leg Section Demo (六支链剖切示例)** in the Stewart panel or section bar to load a tilted working pose (`X = 20 mm, Y = −15 mm, Z = 250 mm`, roll `15°`, pitch `−12°`, yaw `18°`) and sweep a Z section across all six differently extended legs, comparing outer cylinder barrels and inner piston rods simultaneously.
+
+Drag or use the arrow keys to rotate the view. Zoom with the mouse wheel or **− / +**. Particle mode works offline. Exploding, isolating a part, and section scanning affect the particle display only—pose readouts, JSON reports, and CSV workspace exports always evaluate the complete mechanism. Return to the regular view to inspect the reachable workspace. The explode, part isolation, and dynamic sectioning interactions draw inspiration from [MechLab](https://github.com/zxy041013/mech-particle-lab).
 
 ### Mechanism references
 
@@ -77,4 +79,4 @@ Playback interpolates in joint space and checks the configured angle limits. Col
 node --test
 ```
 
-The tests cover serial poses, trajectory limits, loop closure error, fixed-length Delta rods, Stewart leg stroke, particle part geometry, and three-axis sectioning.
+The tests cover serial poses, trajectory limits, loop closure error, fixed-length Delta rods, Stewart leg stroke, particle depth attributes and isolated part picking, three-axis sectioning, and reciprocating scan bounds.

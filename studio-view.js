@@ -8,15 +8,21 @@ function createStudioView(canvas, onSelect, onParticleSelect) {
   const carriageHalfLength = 12;
   const rotaryHousingHalfLength = 16;
   const railAllowance = carriageHalfLength + 6;
-  const particleStyles = {
-    surface: { size: 1.45, opacity: 0.86, spark: 1.2, glow: 0.35 },
-    blueprint: { size: 1.05, opacity: 0.74, spark: 0.85, glow: 0.25 },
-    nebula: { size: 1.8, opacity: 0.62, spark: 2.25, glow: 0.16 }
-  };
   const camera = { yaw: 0.72, pitch: 0.5, zoom: 1, center: [0, 0, 100], radius: 230 };
   let scene, workspace, drag, inspected = '', hitTargets = [];
-  let particleParts = null, particleStyle = 'surface', particleCut = null, separation = 0, transition;
+  let particleParts = null, particleStyle = 'surface', particleCut = null, particleIsolated = false;
+  let separation = 0, transition;
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+  function shadeColor(hex, factor, lift = 0) {
+    const clean = hex.startsWith('#') ? hex.slice(1, 7) : '78e5d1';
+    const numeric = parseInt(clean, 16);
+    const channels = [(numeric >> 16) & 255, (numeric >> 8) & 255, numeric & 255].map(channel => {
+      const scaled = channel * factor;
+      return Math.round(Math.max(0, Math.min(255, scaled + (255 - scaled) * lift)));
+    });
+    return `rgb(${channels.join(',')})`;
+  }
 
   function basis() {
     const { yaw, pitch } = camera;
@@ -169,10 +175,19 @@ function createStudioView(canvas, onSelect, onParticleSelect) {
     const extent=Math.max(camera.radius,240)+100;
     const step=extent>600?100:50;
     const range=Math.ceil(extent/step)*step;
-    if (particleParts) ctx.globalAlpha = particleStyle === 'blueprint' ? 0.78 : 0.46;
+    if (particleParts && particleStyle === 'blueprint') {
+      const halfStep = step / 2;
+      ctx.globalAlpha = 0.34;
+      for (let tick = -range + halfStep; tick < range; tick += step) {
+        line(project([-range, tick, 0]), project([range, tick, 0]), '#1f5375', 0.8, [2, 4]);
+        line(project([tick, -range, 0]), project([tick, range, 0]), '#1f5375', 0.8, [2, 4]);
+      }
+    }
+    if (particleParts) ctx.globalAlpha = particleStyle === 'blueprint' ? 0.82 : (particleStyle === 'nebula' ? 0.32 : 0.44);
+    const gridStroke = particleParts && particleStyle === 'blueprint' ? '#2c6c94' : '#2b4052';
     for (let tick=-range;tick<=range;tick+=step) {
-      line(project([-range,tick,0]),project([range,tick,0]),tick===0?'#6c5764':'#2b4052');
-      line(project([tick,-range,0]),project([tick,range,0]),tick===0?'#456c67':'#2b4052');
+      line(project([-range,tick,0]),project([range,tick,0]),tick===0?'#6c5764':gridStroke);
+      line(project([tick,-range,0]),project([tick,range,0]),tick===0?'#456c67':gridStroke);
     }
     if (particleParts) ctx.globalAlpha = 1;
     ctx.font='600 11px system-ui, sans-serif';
@@ -356,75 +371,233 @@ function createStudioView(canvas, onSelect, onParticleSelect) {
 
     function drawParticles() {
       hitTargets = [];
-      const style = particleStyles[particleStyle];
       const drift = particleCut ? 0 : 64 * separation * (1 - separation);
+      const isolatedActive = Boolean(particleIsolated && inspected);
+      const activeParts = isolatedActive ? particleParts.filter(part => part.id === inspected) : particleParts;
+      const lightRaw = [
+        0.42 * front[0] - 0.36 * right[0] + 0.68 * up[0],
+        0.42 * front[1] - 0.36 * right[1] + 0.68 * up[1],
+        0.42 * front[2] - 0.36 * right[2] + 0.68 * up[2]
+      ];
+      const lightLen = Math.hypot(...lightRaw) || 1;
+      const lightDir = scale(lightRaw, 1 / lightLen);
+      const allDepths = particleParts.map(part => dot(add(part.center, scale(part.separation, separation)), front));
+      const minDepth = allDepths.length ? Math.min(...allDepths) : 0;
+      const depthSpan = allDepths.length ? Math.max(40, Math.max(...allDepths) - minDepth) : 40;
+      const orderedParts = activeParts.map(part => {
+        const shift = scale(part.separation, separation);
+        const partDepth = dot(add(part.center, shift), front);
+        const depthRatio = isolatedActive ? 0.88 : Math.max(0, Math.min(1, (partDepth - minDepth) / depthSpan));
+        return { part, shift, partDepth, depthRatio };
+      }).sort((a, b) => a.partDepth - b.partDepth);
+
       const edges = [];
       let selectedTag;
-      if (particleCut && separation === 0) {
+      if (particleCut) {
         const { axis, value, ranges } = particleCut;
         const [u, v] = [0, 1, 2].filter(index => index !== axis);
-        const frame = [[0,0], [1,0], [1,1], [0,1]].map(([i,j]) => {
-          const point = [];
-          point[axis] = value;
-          point[u] = ranges[u][i] + (i ? 12 : -12);
-          point[v] = ranges[v][j] + (j ? 12 : -12);
-          return project(point);
+        const pad = 14 + separation * 42;
+        const corners3d = [[0,0], [1,0], [1,1], [0,1]].map(([i, j]) => {
+          const corner = [];
+          corner[axis] = value;
+          corner[u] = ranges[u][i] + (i ? pad : -pad);
+          corner[v] = ranges[v][j] + (j ? pad : -pad);
+          return corner;
         });
-        polygon(frame, '#d9a35b15', '#e6b36870');
+        const frame = corners3d.map(project);
+        polygon(frame, particleStyle === 'blueprint' ? '#3cb4ff10' : '#d9a35b14', '#e9b76a78');
+        corners3d.forEach((corner, idx) => {
+          const prev = corners3d[(idx + 3) % 4], next = corners3d[(idx + 1) % 4];
+          const armA = project(add(corner, scale(subtract(prev, corner), 0.12)));
+          const armB = project(add(corner, scale(subtract(next, corner), 0.12)));
+          line(frame[idx], armA, '#ffd48ae0', 1.7);
+          line(frame[idx], armB, '#ffd48ae0', 1.7);
+        });
       }
-      ctx.save();
-      for (const part of particleParts) {
-        const selected = part.id === inspected;
-        const faded = Boolean(inspected) && !selected;
-        const shift = scale(part.separation, separation);
-        const sparks = [];
-        const size = style.size + (selected ? 0.45 : 0);
-        let visiblePoint;
-        ctx.fillStyle = particleStyle === 'blueprint' ? (selected ? '#ffe4a9' : '#91d8ff') : part.color;
-        ctx.globalAlpha = faded ? 0.21 : selected ? 0.98 : style.opacity;
+
+      function fillDiscs(points, radius) {
+        if (!points.length) return;
         ctx.beginPath();
-        part.points.forEach((point, i) => {
-          if (particleCut && !StudioParticles.kept(point, particleCut)) return;
-          const [x, y, z] = add(point, shift);
-          const phase = i * 2.399963;
-          const world = drift ? [x + drift * Math.cos(phase), y + drift * Math.sin(phase), z] : [x, y, z];
-          const screen = project(world);
-          if (screen[0] < -3 || screen[0] > width + 3 || screen[1] < -3 || screen[1] > height + 3) return;
-          visiblePoint ??= screen;
-          ctx.rect(screen[0] - size / 2, screen[1] - size / 2, size, size);
-          if (i % 6 === 0) {
-            sparks.push(screen);
-            hitTargets.push({ key: part.id, at: screen, depth: dot(world, front) });
-          }
-        });
-        ctx.fill();
-        if (!faded) {
-          ctx.globalAlpha = selected ? 0.48 : style.glow;
-          ctx.beginPath();
-          for (const [x, y] of sparks) {
-            ctx.moveTo(x + style.spark, y);
-            ctx.arc(x, y, style.spark, 0, Math.PI * 2);
-          }
-          ctx.fill();
+        for (const [x, y] of points) {
+          ctx.moveTo(x + radius, y);
+          ctx.arc(x, y, radius, 0, Math.PI * 2);
         }
+        ctx.fill();
+      }
+
+      function fillSquares(points, size) {
+        if (!points.length) return;
+        const half = size / 2;
+        ctx.beginPath();
+        for (const [x, y] of points) ctx.rect(x - half, y - half, size, size);
+        ctx.fill();
+      }
+
+      for (const { part, shift, depthRatio } of orderedParts) {
+        const selected = part.id === inspected;
+        const faded = !isolatedActive && Boolean(inspected) && !selected;
+        const depthTone = 0.62 + 0.44 * depthRatio;
+        let visiblePoint;
+
+        if (particleStyle === 'blueprint') {
+          ctx.save();
+          for (const [wA, wB, wNormal] of part.wires ?? []) {
+            const clipped = StudioParticles.clipSegment(wA, wB, particleCut);
+            if (!clipped) continue;
+            const pA = project(add(clipped[0], shift));
+            const pB = project(add(clipped[1], shift));
+            const frontWire = !wNormal || dot(wNormal, front) >= -0.14;
+            ctx.globalAlpha = faded ? (frontWire ? 0.15 : 0.06) : (frontWire ? 0.48 + 0.46 * depthRatio : 0.22);
+            line(
+              pA, pB,
+              selected ? (frontWire ? '#ffe8ad' : '#bfa36a') : (frontWire ? '#64dcff' : '#3b7fa8'),
+              selected ? (frontWire ? 1.55 : 0.9) : (frontWire ? 1.08 : 0.72),
+              frontWire ? [] : [3, 3]
+            );
+          }
+          const edgePts = [], stipplePts = [], cutRimPts = [];
+          part.points.forEach((point, i) => {
+            if (particleCut && !StudioParticles.kept(point, particleCut)) return;
+            const [x, y, z] = add(point, shift);
+            const phase = i * 2.399963;
+            const world = drift ? [x + drift * Math.cos(phase), y + drift * Math.sin(phase), z] : [x, y, z];
+            const screen = project(world);
+            if (screen[0] < -3 || screen[0] > width + 3 || screen[1] < -3 || screen[1] > height + 3) return;
+            visiblePoint ??= screen;
+            if (i % 4 === 0) hitTargets.push({ key: part.id, at: screen, depth: dot(world, front) });
+            const nearCut = particleCut && Math.abs(point[particleCut.axis] - particleCut.value) < 4.2;
+            if (nearCut) { cutRimPts.push(screen); return; }
+            const isEdge = Boolean(part.edges?.[i]);
+            const normal = part.normals?.[i] ?? front;
+            if (isEdge) edgePts.push(screen);
+            else if (i % 3 === 0 && dot(normal, front) > -0.12) stipplePts.push(screen);
+          });
+          ctx.fillStyle = selected ? '#ffe4a6' : '#56bce8';
+          ctx.globalAlpha = faded ? 0.08 : 0.24;
+          fillSquares(stipplePts, 1.0);
+          ctx.fillStyle = selected ? '#fff3cc' : '#cff5ff';
+          ctx.globalAlpha = faded ? 0.2 : (selected ? 0.98 : 0.72 + 0.24 * depthRatio);
+          fillSquares(edgePts, selected ? 1.85 : 1.4);
+          ctx.fillStyle = '#ffe599';
+          ctx.globalAlpha = faded ? 0.34 : 0.95;
+          fillSquares(cutRimPts, 1.75);
+          if (!faded && (!particleCut || StudioParticles.kept(part.center, particleCut))) {
+            const cScreen = project(add(part.center, shift));
+            ctx.globalAlpha = selected ? 0.95 : 0.55;
+            line([cScreen[0] - 4, cScreen[1]], [cScreen[0] + 4, cScreen[1]], selected ? '#ffe8ad' : '#8fe6ff', 1);
+            line([cScreen[0], cScreen[1] - 4], [cScreen[0], cScreen[1] + 4], selected ? '#ffe8ad' : '#8fe6ff', 1);
+          }
+          ctx.restore();
+        } else if (particleStyle === 'nebula') {
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          const haloPts = [], corePts = [], starPts = [], cutRimPts = [];
+          part.points.forEach((point, i) => {
+            if (particleCut && !StudioParticles.kept(point, particleCut)) return;
+            const normal = part.normals?.[i] ?? front;
+            const phase = i * 2.399963;
+            const puff = 2.1 * Math.sin(phase * 1.7);
+            const [x, y, z] = add(add(point, shift), scale(normal, puff));
+            const world = drift ? [x + drift * Math.cos(phase), y + drift * Math.sin(phase), z] : [x, y, z];
+            const screen = project(world);
+            if (screen[0] < -6 || screen[0] > width + 6 || screen[1] < -6 || screen[1] > height + 6) return;
+            visiblePoint ??= screen;
+            if (i % 4 === 0) hitTargets.push({ key: part.id, at: screen, depth: dot(world, front) });
+            if (particleCut && Math.abs(point[particleCut.axis] - particleCut.value) < 4.5) cutRimPts.push(screen);
+            if (i % 2 === 0) haloPts.push(screen);
+            corePts.push(screen);
+            if (part.edges?.[i] || i % 7 === 0) starPts.push(screen);
+          });
+          ctx.fillStyle = part.color;
+          ctx.globalAlpha = faded ? 0.018 : (selected ? 0.125 : 0.055 + 0.032 * depthRatio);
+          fillDiscs(haloPts, (selected ? 4.4 : 3.6) * (0.85 + 0.25 * depthRatio));
+          ctx.fillStyle = shadeColor(part.color, 1.06, 0.22);
+          ctx.globalAlpha = faded ? 0.065 : (selected ? 0.48 : 0.24 + 0.16 * depthRatio);
+          fillDiscs(corePts, selected ? 1.85 : 1.48);
+          ctx.fillStyle = selected ? '#fff6d8' : '#eafbff';
+          ctx.globalAlpha = faded ? 0.11 : (selected ? 0.9 : 0.62);
+          fillDiscs(starPts, selected ? 1.2 : 0.92);
+          ctx.fillStyle = '#ffd97d';
+          ctx.globalAlpha = faded ? 0.22 : 0.82;
+          fillDiscs(cutRimPts, 1.9);
+          ctx.restore();
+        } else {
+          // 'surface': crisp solid depth-shaded beads with dark silhouette backing to separate overlapping parts
+          ctx.save();
+          const midSize = (1.52 + 0.34 * depthRatio) + (selected ? 0.42 : 0);
+          const occlusionPts = [], backPts = [], midPts = [], rimPts = [], cutRimPts = [];
+          part.points.forEach((point, i) => {
+            if (particleCut && !StudioParticles.kept(point, particleCut)) return;
+            const [x, y, z] = add(point, shift);
+            const phase = i * 2.399963;
+            const world = drift ? [x + drift * Math.cos(phase), y + drift * Math.sin(phase), z] : [x, y, z];
+            const screen = project(world);
+            if (screen[0] < -4 || screen[0] > width + 4 || screen[1] < -4 || screen[1] > height + 4) return;
+            visiblePoint ??= screen;
+            if (i % 4 === 0) hitTargets.push({ key: part.id, at: screen, depth: dot(world, front) });
+            const normal = part.normals?.[i] ?? front;
+            const facing = dot(normal, front);
+            const isEdge = Boolean(part.edges?.[i]);
+            if (particleCut && Math.abs(point[particleCut.axis] - particleCut.value) < 4.0) {
+              if (!faded) occlusionPts.push(screen);
+              cutRimPts.push(screen);
+              return;
+            }
+            if (facing < -0.16 && !isEdge) {
+              backPts.push(screen);
+              return;
+            }
+            if (!faded) occlusionPts.push(screen);
+            const illum = dot(normal, lightDir);
+            if (isEdge || Math.abs(facing) < 0.34 || illum > 0.46) rimPts.push(screen);
+            else midPts.push(screen);
+          });
+          if (!faded) {
+            ctx.fillStyle = selected ? '#0b1c29' : '#07131d';
+            ctx.globalAlpha = selected ? 0.88 : (0.64 + 0.24 * depthRatio);
+            fillDiscs(occlusionPts, midSize * 0.5 + 1.15);
+          }
+          ctx.fillStyle = shadeColor(part.color, 0.44 * depthTone);
+          ctx.globalAlpha = faded ? 0.07 : 0.2;
+          fillSquares(backPts, midSize * 0.72);
+          ctx.fillStyle = shadeColor(part.color, 0.92 * depthTone);
+          ctx.globalAlpha = faded ? 0.16 : (selected ? 0.96 : 0.64 + 0.3 * depthRatio);
+          fillDiscs(midPts, midSize * 0.58);
+          ctx.fillStyle = shadeColor(part.color, 1.1 * depthTone, selected ? 0.4 : 0.26);
+          ctx.globalAlpha = faded ? 0.22 : (selected ? 1 : 0.82 + 0.18 * depthRatio);
+          fillDiscs(rimPts, midSize * 0.65);
+          ctx.fillStyle = '#ffe396';
+          ctx.globalAlpha = faded ? 0.35 : 0.96;
+          fillDiscs(cutRimPts, midSize * 0.72);
+          ctx.restore();
+        }
+
         if (particleCut) {
           for (const edge of StudioParticles.section(part, particleCut)) {
             const world = edge.map(point => add(point, shift));
             const [a, b] = world.map(project);
             const mid = scale(add(world[0], world[1]), 0.5);
             const at = project(mid);
+            const edgeDepth = dot(mid, front);
             visiblePoint ??= at;
-            edges.push({ a, b, faded });
-            hitTargets.push({ key: part.id, at, depth: dot(mid, front) });
+            edges.push({ a, b, faded, selected, depth: edgeDepth });
+            hitTargets.push({ key: part.id, at, depth: edgeDepth + 4 });
           }
         }
         if (selected && visiblePoint) {
           const centerVisible = !particleCut || StudioParticles.kept(part.center, particleCut);
-          selectedTag = { label: part.label, at: centerVisible ? project(add(part.center, shift)) : visiblePoint };
+          selectedTag = {
+            label: isolatedActive ? `${part.label} · 仅看此件` : part.label,
+            at: centerVisible ? project(add(part.center, shift)) : visiblePoint
+          };
         }
       }
-      ctx.restore();
-      for (const { a, b, faded } of edges) line(a, b, faded ? '#edb36b78' : '#ffd28a', faded ? 1 : 1.65);
+
+      edges.sort((a, b) => a.depth - b.depth);
+      for (const { a, b, faded, selected } of edges) {
+        if (!faded) line(a, b, selected ? '#ffae3878' : '#ff9c3650', selected ? 4.8 : 4.0);
+        line(a, b, faded ? '#edb36b78' : (selected ? '#fff0ba' : '#ffe092'), faded ? 1.05 : (selected ? 2.25 : 1.9));
+      }
       if (selectedTag) {
         const [x, y] = selectedTag.at;
         tag(selectedTag.label, [x + 10, y - 10], true);
@@ -534,23 +707,27 @@ function createStudioView(canvas, onSelect, onParticleSelect) {
     particleParts = particle?.parts ?? null;
     particleStyle = particle?.style ?? 'surface';
     particleCut = particle?.cut ?? null;
+    particleIsolated = Boolean(particle?.isolated && selection);
     if (!particle) {
       cancelAnimationFrame(transition);
       transition = undefined;
       separation = 0;
+      particleIsolated = false;
     }
     if (shouldFit) fit();
     else draw();
   }
 
-  function selectParticle(key) {
+  function selectParticle(key, isolated = particleIsolated) {
     inspected = key;
+    particleIsolated = Boolean(isolated && key);
     draw();
   }
 
-  function setParticleDisplay({ style, cut }) {
+  function setParticleDisplay({ style, cut, isolated = particleIsolated }) {
     particleStyle = style;
     particleCut = cut;
+    particleIsolated = Boolean(isolated && inspected);
     draw();
   }
 
@@ -605,7 +782,9 @@ function createStudioView(canvas, onSelect, onParticleSelect) {
     const hits=hitTargets.map(hit=>({
       ...hit,distance:Math.hypot(...subtract(hit.at,target))
     })).filter(hit=>hit.distance<17).sort((a,b)=>a.distance-b.distance || b.depth-a.depth);
-    (particleParts ? onParticleSelect : onSelect)(hits[0]?.key??'');
+    const hitKey = hits[0]?.key ?? '';
+    if (particleParts && particleIsolated && inspected && !hitKey) return;
+    (particleParts ? onParticleSelect : onSelect)(hitKey);
   });
   canvas.addEventListener('lostpointercapture', () => drag = undefined);
   function zoomBy(factor) {
