@@ -8,7 +8,7 @@
   const defaultLimits=()=>[[-110,110],[-135,135],[-150,150],[-150,150],[-150,150],[-150,150]];
   const scenarios={normal:[150,125,0],limit:[-170,80,0],far:[295,75,0]};
   const state={mode:'planar',count:2,lengths:defaultLengths.slice(),axes:defaultAxes.slice(),
-    target:scenarios.normal.slice(),branch:'a',start:defaultStart.slice(),limits:defaultLimits()};
+    target:scenarios.normal.slice(),branch:'a',autoBranch:true,start:defaultStart.slice(),limits:defaultLimits()};
   const fmt=(x,d=2)=>Math.abs(x)<0.5*10**-d?(0).toFixed(d):x.toFixed(d);
   const model=()=>({mode:state.mode,count:state.count,lengths:state.lengths,axes:state.axes});
   const rounded=x=>Math.round(x);
@@ -65,7 +65,7 @@
   }
   function selectScenario(name){
     Object.assign(state,{mode:'planar',count:2,lengths:defaultLengths.slice(),axes:defaultAxes.slice(),
-      target:scenarios[name].slice(),branch:'a',start:defaultStart.slice(),limits:defaultLimits()});
+      target:scenarios[name].slice(),branch:'a',autoBranch:true,start:defaultStart.slice(),limits:defaultLimits()});
     $('axisCount').value=state.count;
     $('viewTitle').textContent='平面机械臂';
     $('dragHint').textContent='拖动图中的目标点，可调整 X、Y。';
@@ -129,7 +129,9 @@
       `图形、矩阵和 J 均使用设定起点。起点末端位置为 (${computed.slice(0,state.mode==='planar'?2:3).map(v=>fmt(v)).join(', ')}) mm。`];
     if(answer.method==='analytic'){
       const r=Math.hypot(target[0],target[1]);
-      items.push(['01','目标距基座','r = √(x² + y²)',`r = <strong>${fmt(r)} mm</strong>；可达半径从 ${fmt(Math.abs(state.lengths[0]-state.lengths[1]))} 到 ${fmt(sumLength())} mm。`]);
+      const [low,high]=Motion.planarRadialRange(model(),state.limits);
+      items.push(['01','目标距基座','r = √(x² + y²)',
+        `r = <strong>${fmt(r)} mm</strong>。完整转动的几何半径为 ${fmt(Math.abs(state.lengths[0]-state.lengths[1]))}–${fmt(sumLength())} mm。当前肘关节限位下，半径为 ${fmt(low)}–${fmt(high)} mm，目标方向还需满足基座关节限位。`]);
       items.push(['02','余弦定理求肘角','D = (r² − L₁² − L₂²)/(2L₁L₂)',answer.D===undefined?'距离越界，没有实数肘角。':`D = <strong>${fmt(answer.D,4)}</strong>；q₂ = atan2(±√(1−D²), D) = <strong>${fmt(answer.q[1]*deg)}°</strong>。`]);
       items.push(['03','求基座角','q₁ = atan2(y,x) − atan2(L₂sin q₂,L₁+L₂cos q₂)',answer.kind==='unreachable'?'没有实数逆解，无法求基座角。':answer.kind==='infinite'?'原点处目标方向没有唯一值，q₁ 可以任意取。':`目标方向为 ${fmt(Math.atan2(target[1],target[0])*deg)}°；q₁ = <strong>${fmt(answer.q[0]*deg)}°</strong>。`]);
       items.push(answer.kind==='unreachable'?referenceStep('04')
@@ -184,7 +186,7 @@
     const lengths=arm.lengths.slice(0,arm.count),planar=arm.mode==='planar';
     const key=JSON.stringify([arm.mode,lengths,planar?null:arm.axes.slice(0,arm.count),limits]);
     if(reach?.key!==key){
-      const contours=planar&&arm.count===2?Motion.planarWorkspaceContours(arm,limits):null;
+      const contours=planar&&arm.count<=2?Motion.planarWorkspaceContours(arm,limits):null;
       reach={key,contours};
     }
     if(reach.scale===scale)return;
@@ -204,10 +206,16 @@
     }
     if(planar){
       const radii=inner>0&&inner<outer?[outer,inner]:[outer];
-      overlay+=radii.map(radius=>`<circle class="scene-reach" cx="${cx}" cy="${cy}" r="${radius*scale}"/>`).join('');
-      const range=inner===outer?`半径 ${outer} mm`:`半径 ${inner}–${outer} mm`;
-      const constrained=reach.contours?'蓝色表示当前关节限位下的可达位置。':'蓝点为当前关节限位下的末端位置采样。';
-      note.textContent=`${constrained}虚线为关节完整转动时的边界（${range}）。`;
+      const reference=radii.map(radius=>`<circle class="scene-reach" cx="${cx}" cy="${cy}" r="${radius*scale}"/>`).join('');
+      overlay=reference+overlay;
+      const radiusLabel=(min,max)=>min===max?`${fmt(min,1)} mm`:`${fmt(min,1)}–${fmt(max,1)} mm`;
+      const full=`灰色虚线为完整转动的几何边界（半径 ${radiusLabel(inner,outer)}）。`;
+      if(reach.contours){
+        const [min,max]=Motion.planarRadialRange(arm,limits);
+        note.textContent=`蓝色为当前限位内的可达位置（半径 ${radiusLabel(min,max)}，方向以图形为准）。${full}`;
+      }else{
+        note.textContent=`蓝点为当前限位下的末端位置采样。点间区域以逆解结果为准。${full}`;
+      }
     }else{
       note.textContent='蓝点为空间末端位置的轴测投影，按当前关节轴与限位采样。';
     }
@@ -327,8 +335,12 @@
   const hasFixedSolution=answer=>answer.kind==='solved'||answer.legalPoses==='one';
   function renderResult(answer){
     const solved=hasFixedSolution(answer)||answer.legalPoses==='continuous';
-    const status=answer.kind==='solved'?'● 已求得逆解':answer.kind==='infinite'?'● 几何上有无穷多解':answer.kind==='unreachable'?'● 目标不可达':'● 暂未找到精确解';
-    $('solveStatus').textContent=status;$('solveStatus').classList.toggle('warn',!solved);
+    const outsideLimits=answer.kind==='solved'&&answer.withinLimits===false;
+    const status=answer.kind==='solved'?(outsideLimits?'当前解超限':'已求得逆解')
+      :answer.kind==='infinite'?'几何上有无穷多解'
+      :answer.kind==='unreachable'?'目标不可达':'暂未找到精确解';
+    $('solveStatus').textContent=`● ${status}`;
+    $('solveStatus').classList.toggle('warn',!solved||outsideLimits);
     $('angles').innerHTML=answer.q.map((q,i)=>`<div class="angle"><span>关节 ${i+1} · q${i+1}</span><strong>${answer.kind==='unreachable'?'—':fmt(q*deg)+'°'}</strong></div>`).join('');
     const residual=$('residual');residual.classList.toggle('warn',!solved);
     const foldedDetail={none:'当前限位内没有可用姿态。',one:'当前限位内只有一个可用姿态。',
@@ -339,19 +351,21 @@
       :`回代位置误差 ${fmt(answer.residual,4)} mm。${answer.method==='analytic'?'同一目标通常有两种肘部姿态。':state.count===1?'该模型只有一个关节角。':'数值法给出一组解。切换 A/B 可尝试另一初值。'}`;
   }
 
-  function renderBranchComparison(arm,start,limits){
-    const visible=arm.mode==='planar'&&arm.count===2;
+  function renderBranchComparison(alternate,start,limits){
+    const visible=Boolean(alternate);
     $('branchCompare').hidden=!visible;
     $('compareJump').hidden=!visible;
     $('targetJump').hidden=!visible;
     $('branchPicker').hidden=visible;
     $('angles').hidden=visible;
     if(!visible)return;
+    $('autoBranch').setAttribute('aria-pressed',String(state.autoBranch));
+    const alternateKind=Motion.checkLimits(alternate,start,limits).kind;
     const labels={ready:'通过',limit:'超限',unreachable:'不可达',ambiguous:'多组可用',approximate:'未收敛'};
     for(const row of $('branchCompare').tBodies[0].rows){
       const branch=row.dataset.branchRow,active=branch===state.branch;
-      const candidate=active?answer:IK.solve(arm,state.target,branch,{start,limits});
-      const kind=(active?plan:Motion.checkLimits(candidate,start,limits)).kind;
+      const candidate=active?answer:alternate;
+      const kind=active?plan.kind:alternateKind;
       row.querySelector('button').setAttribute('aria-pressed',String(active));
       candidate.q.forEach((angle,index)=>{
         row.cells[index+1].textContent=hasFixedSolution(candidate)?`${fmt(angle*deg,1)}°`:'—';
@@ -403,14 +417,24 @@
     stopPlayback();
     document.querySelectorAll('[data-scenario]').forEach(button=>
       button.setAttribute('aria-pressed',button.dataset.scenario===scenario));
-    renderControlState();
     const arm=model(),start=state.start.slice(0,state.count),limits=state.limits.slice(0,state.count);
-    answer=IK.solve(arm,state.target,state.branch,{start,limits,reference:dragReference});
+    const options={start,limits,reference:dragReference};
+    answer=IK.solve(arm,state.target,state.branch,options);
+    let alternate;
+    if(arm.mode==='planar'&&arm.count===2){
+      const otherBranch=state.branch==='a'?'b':'a';
+      alternate=IK.solve(arm,state.target,otherBranch,options);
+      if(state.autoBranch&&!answer.withinLimits&&alternate.withinLimits){
+        state.branch=otherBranch;
+        [answer,alternate]=[alternate,answer];
+      }
+    }
     plan=Motion.evaluate(arm,answer,start,limits);
     if(dragProjection&&plan.kind==='ready')dragReference=answer.q;
+    renderControlState();
     updatePlayback(1);
     $('playMotion').textContent='回放轨迹';
-    renderResult(answer);renderBranchComparison(arm,start,limits);
+    renderResult(answer);renderBranchComparison(alternate,start,limits);
     renderSteps(answer);renderMatrices(answer);renderMotion();
   }
   $('motionPlayback').addEventListener('toggle',event=>{
@@ -470,8 +494,14 @@
     button.addEventListener('click',()=>selectScenario(button.dataset.scenario)));
   $('modeButtons').querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>setMode(b.dataset.mode)));
   $('axisCount').addEventListener('input',e=>setCount(Number(e.target.value)));
-  document.querySelectorAll('[data-branch], [data-compare-branch]').forEach(button=>
-    button.addEventListener('click',()=>{state.branch=button.dataset.branch??button.dataset.compareBranch;render()}));
+  document.querySelectorAll('[data-branch]').forEach(button=>
+    button.addEventListener('click',()=>{state.branch=button.dataset.branch;render()}));
+  document.querySelectorAll('[data-compare-branch]').forEach(button=>button.addEventListener('click',()=>{
+    state.autoBranch=false;
+    state.branch=button.dataset.compareBranch;
+    render();
+  }));
+  $('autoBranch').addEventListener('click',()=>{state.autoBranch=true;render()});
   $('presetReachable').addEventListener('click',reachableExample);
   $('presetFar').addEventListener('click',()=>{state.target=[rounded(sumLength()*1.2),rounded(sumLength()*0.2),state.mode==='planar'?0:rounded(sumLength()*0.15)];updateTargetInputs();render()});
   $('presetOrigin').addEventListener('click',()=>{state.target=[0,0,0];updateTargetInputs();render()});

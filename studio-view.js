@@ -393,10 +393,10 @@ function createStudioView(canvas, onSelect, onParticleSelect) {
 
       const edges = [];
       let selectedTag;
-      if (particleCut) {
+      if (particleCut && separation === 0) {
         const { axis, value, ranges } = particleCut;
         const [u, v] = [0, 1, 2].filter(index => index !== axis);
-        const pad = 14 + separation * 42;
+        const pad = 14;
         const corners3d = [[0,0], [1,0], [1,1], [0,1]].map(([i, j]) => {
           const corner = [];
           corner[axis] = value;
@@ -437,6 +437,7 @@ function createStudioView(canvas, onSelect, onParticleSelect) {
         const selected = part.id === inspected;
         const faded = !isolatedActive && Boolean(inspected) && !selected;
         const depthTone = 0.62 + 0.44 * depthRatio;
+        const hit = (at, depth, radius, end) => hitTargets.push({ key: part.id, at, depth, radius, end });
         let visiblePoint;
 
         if (particleStyle === 'blueprint') {
@@ -444,16 +445,18 @@ function createStudioView(canvas, onSelect, onParticleSelect) {
           for (const [wA, wB, wNormal] of part.wires ?? []) {
             const clipped = StudioParticles.clipSegment(wA, wB, particleCut);
             if (!clipped) continue;
-            const pA = project(add(clipped[0], shift));
-            const pB = project(add(clipped[1], shift));
+            const [a, b] = clipped.map(point => add(point, shift));
+            const pA = project(a), pB = project(b);
             const frontWire = !wNormal || dot(wNormal, front) >= -0.14;
+            const lineWidth = selected ? (frontWire ? 1.55 : 0.9) : (frontWire ? 1.08 : 0.72);
             ctx.globalAlpha = faded ? (frontWire ? 0.15 : 0.06) : (frontWire ? 0.48 + 0.46 * depthRatio : 0.22);
             line(
               pA, pB,
               selected ? (frontWire ? '#ffe8ad' : '#bfa36a') : (frontWire ? '#64dcff' : '#3b7fa8'),
-              selected ? (frontWire ? 1.55 : 0.9) : (frontWire ? 1.08 : 0.72),
+              lineWidth,
               frontWire ? [] : [3, 3]
             );
+            if (frontWire) hit(pA, dot(scale(add(a, b), 0.5), front), lineWidth / 2, pB);
           }
           const edgePts = [], stipplePts = [], cutRimPts = [];
           part.points.forEach((point, i) => {
@@ -464,13 +467,20 @@ function createStudioView(canvas, onSelect, onParticleSelect) {
             const screen = project(world);
             if (screen[0] < -3 || screen[0] > width + 3 || screen[1] < -3 || screen[1] > height + 3) return;
             visiblePoint ??= screen;
-            if (i % 4 === 0) hitTargets.push({ key: part.id, at: screen, depth: dot(world, front) });
             const nearCut = particleCut && Math.abs(point[particleCut.axis] - particleCut.value) < 4.2;
-            if (nearCut) { cutRimPts.push(screen); return; }
             const isEdge = Boolean(part.edges?.[i]);
             const normal = part.normals?.[i] ?? front;
-            if (isEdge) edgePts.push(screen);
-            else if (i % 3 === 0 && dot(normal, front) > -0.12) stipplePts.push(screen);
+            const depth = dot(world, front);
+            if (nearCut) {
+              cutRimPts.push(screen);
+              hit(screen, depth, 0.875);
+            } else if (isEdge) {
+              edgePts.push(screen);
+              hit(screen, depth, selected ? 0.925 : 0.7);
+            } else if (i % 3 === 0 && dot(normal, front) > -0.12) {
+              stipplePts.push(screen);
+              hit(screen, depth, 0.5);
+            }
           });
           ctx.fillStyle = selected ? '#ffe4a6' : '#56bce8';
           ctx.globalAlpha = faded ? 0.08 : 0.24;
@@ -496,13 +506,13 @@ function createStudioView(canvas, onSelect, onParticleSelect) {
             if (particleCut && !StudioParticles.kept(point, particleCut)) return;
             const normal = part.normals?.[i] ?? front;
             const phase = i * 2.399963;
-            const puff = 2.1 * Math.sin(phase * 1.7);
+            const puff = particleCut ? 0 : 2.1 * Math.sin(phase * 1.7);
             const [x, y, z] = add(add(point, shift), scale(normal, puff));
             const world = drift ? [x + drift * Math.cos(phase), y + drift * Math.sin(phase), z] : [x, y, z];
             const screen = project(world);
             if (screen[0] < -6 || screen[0] > width + 6 || screen[1] < -6 || screen[1] > height + 6) return;
             visiblePoint ??= screen;
-            if (i % 4 === 0) hitTargets.push({ key: part.id, at: screen, depth: dot(world, front) });
+            hit(screen, dot(world, front), selected ? 1.85 : 1.48);
             if (particleCut && Math.abs(point[particleCut.axis] - particleCut.value) < 4.5) cutRimPts.push(screen);
             if (i % 2 === 0) haloPts.push(screen);
             corePts.push(screen);
@@ -525,6 +535,8 @@ function createStudioView(canvas, onSelect, onParticleSelect) {
           // 'surface': crisp solid depth-shaded beads with dark silhouette backing to separate overlapping parts
           ctx.save();
           const midSize = (1.52 + 0.34 * depthRatio) + (selected ? 0.42 : 0);
+          const silhouetteRadius = midSize * 0.5 + 1.15;
+          const frontRadius = faded ? midSize * 0.65 : silhouetteRadius;
           const occlusionPts = [], backPts = [], midPts = [], rimPts = [], cutRimPts = [];
           part.points.forEach((point, i) => {
             if (particleCut && !StudioParticles.kept(point, particleCut)) return;
@@ -534,20 +546,22 @@ function createStudioView(canvas, onSelect, onParticleSelect) {
             const screen = project(world);
             if (screen[0] < -4 || screen[0] > width + 4 || screen[1] < -4 || screen[1] > height + 4) return;
             visiblePoint ??= screen;
-            if (i % 4 === 0) hitTargets.push({ key: part.id, at: screen, depth: dot(world, front) });
             const normal = part.normals?.[i] ?? front;
             const facing = dot(normal, front);
             const isEdge = Boolean(part.edges?.[i]);
             if (particleCut && Math.abs(point[particleCut.axis] - particleCut.value) < 4.0) {
               if (!faded) occlusionPts.push(screen);
               cutRimPts.push(screen);
+              hit(screen, dot(world, front), frontRadius);
               return;
             }
             if (facing < -0.16 && !isEdge) {
               backPts.push(screen);
+              hit(screen, dot(world, front), midSize * 0.36);
               return;
             }
             if (!faded) occlusionPts.push(screen);
+            hit(screen, dot(world, front), frontRadius);
             const illum = dot(normal, lightDir);
             if (isEdge || Math.abs(facing) < 0.34 || illum > 0.46) rimPts.push(screen);
             else midPts.push(screen);
@@ -555,7 +569,7 @@ function createStudioView(canvas, onSelect, onParticleSelect) {
           if (!faded) {
             ctx.fillStyle = selected ? '#0b1c29' : '#07131d';
             ctx.globalAlpha = selected ? 0.88 : (0.64 + 0.24 * depthRatio);
-            fillDiscs(occlusionPts, midSize * 0.5 + 1.15);
+            fillDiscs(occlusionPts, silhouetteRadius);
           }
           ctx.fillStyle = shadeColor(part.color, 0.44 * depthTone);
           ctx.globalAlpha = faded ? 0.07 : 0.2;
@@ -580,8 +594,7 @@ function createStudioView(canvas, onSelect, onParticleSelect) {
             const at = project(mid);
             const edgeDepth = dot(mid, front);
             visiblePoint ??= at;
-            edges.push({ a, b, faded, selected, depth: edgeDepth });
-            hitTargets.push({ key: part.id, at, depth: edgeDepth + 4 });
+            edges.push({ key: part.id, a, b, faded, selected, depth: edgeDepth });
           }
         }
         if (selected && visiblePoint) {
@@ -594,9 +607,11 @@ function createStudioView(canvas, onSelect, onParticleSelect) {
       }
 
       edges.sort((a, b) => a.depth - b.depth);
-      for (const { a, b, faded, selected } of edges) {
+      for (const { key, a, b, faded, selected, depth } of edges) {
         if (!faded) line(a, b, selected ? '#ffae3878' : '#ff9c3650', selected ? 4.8 : 4.0);
-        line(a, b, faded ? '#edb36b78' : (selected ? '#fff0ba' : '#ffe092'), faded ? 1.05 : (selected ? 2.25 : 1.9));
+        const lineWidth = faded ? 1.05 : (selected ? 2.25 : 1.9);
+        line(a, b, faded ? '#edb36b78' : (selected ? '#fff0ba' : '#ffe092'), lineWidth);
+        hitTargets.push({ key, at: a, end: b, depth, radius: lineWidth / 2 });
       }
       if (selectedTag) {
         const [x, y] = selectedTag.at;
@@ -639,14 +654,12 @@ function createStudioView(canvas, onSelect, onParticleSelect) {
       }
 
       plate(mechanism.baseOutline, [0, 0, -12], '#38556a');
-      const [minimum, maximum] = StewartRobot.stroke;
-      const barrel = 0.8 * minimum, shaft = maximum - barrel + 20;
       for (const { leg, index } of sorted) {
         const base = project(leg.base), mount = project(leg.mount);
         if (valid) {
-          const direction = scale(subtract(leg.mount, leg.base), 1 / leg.length);
-          tube(project(add(leg.mount, scale(direction, -shaft))), mount, '#b6d4df', 3);
-          tube(base, project(add(leg.base, scale(direction, barrel))), colors[index], 6);
+          const { barrelEnd, shaftStart } = StewartRobot.legSegments(leg);
+          tube(project(shaftStart), mount, '#b6d4df', 3);
+          tube(base, project(barrelEnd), colors[index], 6);
         } else {
           line(base, mount, leg.withinStroke ? '#7894a3' : '#ff9b87', 2.8, [5, 5]);
         }
@@ -759,6 +772,15 @@ function createStudioView(canvas, onSelect, onParticleSelect) {
     draw();
   }
 
+  function pointerDistance(target, { at, end }) {
+    if (!end) return Math.hypot(...subtract(target, at));
+    const segment = subtract(end, at);
+    const lengthSquared = dot(segment, segment);
+    const offset = subtract(target, at);
+    const along = lengthSquared > 0 ? Math.max(0, Math.min(1, dot(offset, segment) / lengthSquared)) : 0;
+    return Math.hypot(...subtract(offset, scale(segment, along)));
+  }
+
   canvas.addEventListener('pointerdown', event => {
     if (!event.isPrimary || event.button !== 0) return;
     canvas.setPointerCapture(event.pointerId);
@@ -779,10 +801,17 @@ function createStudioView(canvas, onSelect, onParticleSelect) {
     if (!drag || !event.isPrimary || drag.moving) return;
     const bounds=canvas.getBoundingClientRect();
     const target=[event.clientX-bounds.left,event.clientY-bounds.top];
-    const hits=hitTargets.map(hit=>({
-      ...hit,distance:Math.hypot(...subtract(hit.at,target))
-    })).filter(hit=>hit.distance<17).sort((a,b)=>a.distance-b.distance || b.depth-a.depth);
-    const hitKey = hits[0]?.key ?? '';
+    let painted, nearest, nearestDistance = 17;
+    for (const hit of hitTargets) {
+      const distance = pointerDistance(target, hit);
+      // A visible mark painted over another takes priority over proximity to its center.
+      if (particleParts && distance <= hit.radius) painted = hit;
+      if (distance < nearestDistance || (nearest && distance === nearestDistance && hit.depth > nearest.depth)) {
+        nearest = hit;
+        nearestDistance = distance;
+      }
+    }
+    const hitKey = (painted ?? nearest)?.key ?? '';
     if (particleParts && particleIsolated && inspected && !hitKey) return;
     (particleParts ? onParticleSelect : onSelect)(hitKey);
   });

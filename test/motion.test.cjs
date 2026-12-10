@@ -298,6 +298,29 @@ test('fixed planar joints produce only their exact arc or point', () => {
   assert.ok(Math.hypot(...folded.start) < 1e-8);
 });
 
+test('planar radial bounds use the elbow limits on either side of zero', () => {
+  const radiusAt = elbow => Math.hypot(...IK.forward(planar, [0, radians(elbow)]).position);
+  for (const elbowLimits of [[-135, 135], [30, 135], [-130, -50], [45, 45]]) {
+    const [min, max] = Motion.planarRadialRange(planar, [[-20, 15], elbowLimits]);
+    const lo = Math.max(elbowLimits[0], Math.min(0, elbowLimits[1]));
+    assert.ok(Math.abs(min - radiusAt(Math.max(...elbowLimits.map(Math.abs)))) < 1e-9);
+    assert.ok(Math.abs(max - radiusAt(lo)) < 1e-9);
+  }
+});
+
+test('a planar single joint draws its exact limited arc, or a point when locked', () => {
+  const model = { ...planar, count: 1, lengths: [100, 110] };
+  const [arc] = Motion.planarWorkspaceContours(model, [[0, 90]]);
+  assert.deepEqual(Motion.planarRadialRange(model, [[0, 90]]), [100, 100]);
+  assert.deepEqual(arc.start, [100, 0]);
+  assert.equal(arc.arcs.length, 1);
+  assert.equal(arc.arcs[0].sweep, Math.PI / 2);
+  assert.ok(Math.hypot(arc.arcs[0].end[0], arc.arcs[0].end[1] - 100) < 1e-9);
+  const [locked] = Motion.planarWorkspaceContours(model, [[90, 90]]);
+  assert.deepEqual(locked.arcs, []);
+  assert.ok(Math.hypot(locked.start[0], locked.start[1] - 100) < 1e-9);
+});
+
 test('the workspace samples a limited one-link arc and its boundary configurations', () => {
   const model = { mode: 'planar', count: 1, lengths: [100], axes: ['Z'] };
   const points = Motion.workspace(model, [[0, 90]]);

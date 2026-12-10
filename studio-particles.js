@@ -1,5 +1,6 @@
 const StudioParticles = (() => {
   const studio = typeof module === 'undefined' ? RobotStudio : require('./studio-core.js');
+  const stewart = typeof module === 'undefined' ? StewartRobot : require('./stewart-core.js');
   const { add, subtract, scale, position, jointRange, closureTolerance } = studio;
   const palette = ['#69e7d6', '#ffc181', '#a8b8ff', '#e5a1fb', '#8bd5ff', '#b5e696'];
   const average = points => scale(points.reduce(add, [0, 0, 0]), 1 / points.length);
@@ -125,10 +126,14 @@ const StudioParticles = (() => {
       const valid = mechanism.kind === 'valid';
       part('base', '固定基座', '#87aedd', plate(mechanism.baseOutline, [0,0,-12]));
       mechanism.legs.forEach((leg, i) => {
-        const sleeveEnd = mix(leg.base, leg.mount, 0.64);
+        const id = `leg-${i}`, label = `支链 ${i+1}`;
         const color = leg.withinStroke ? palette[i] : '#ffa58e';
-        part(`leg-${i}`, `支链 ${i+1}`, color,
-          cylinder(leg.base, sleeveEnd, valid ? 10 : 3), cylinder(sleeveEnd, leg.mount, valid ? 5 : 3));
+        if (!valid) {
+          rod(id, label, color, leg.base, leg.mount, 3);
+          return;
+        }
+        const { barrelEnd } = stewart.legSegments(leg);
+        part(id, label, color, cylinder(leg.base, barrelEnd, 10), cylinder(barrelEnd, leg.mount, 5));
       });
       part('platform', valid ? '动平台' : '请求位姿', valid ? palette[0] : '#ffa58e',
         plate(mechanism.platformOutline, mechanism.rotation.map(row => -11 * row[2])));

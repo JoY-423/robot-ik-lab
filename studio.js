@@ -507,7 +507,7 @@
     renderPose(action === 'length' || workspaceVisible);
   }
 
-  function applyStewartCutDemo() {
+  function applyStewartCutDemo(event) {
     stopCutScan();
     if (topology !== 'stewart') referencePosition = null;
     topology = 'stewart';
@@ -540,6 +540,7 @@
     view.orient('iso');
     renderPose(true);
     startCutScan();
+    if (event.detail === 0) $('particle-cut-scan').focus();
   }
 
   document.querySelectorAll('[data-topology]').forEach(button => button.addEventListener('click', () => {
@@ -623,7 +624,7 @@
   });
   $('stewart-cut-demo').addEventListener('click', applyStewartCutDemo);
   config.addEventListener('click', event => {
-    if (event.target.dataset.action === 'stewart-cut-demo') applyStewartCutDemo();
+    if (event.target.dataset.action === 'stewart-cut-demo') applyStewartCutDemo(event);
   });
   $('export-pose').addEventListener('click', () => {
     download('RoboLab-位姿报告.json', JSON.stringify(currentReport, null, 2), 'application/json');

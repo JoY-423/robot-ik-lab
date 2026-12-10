@@ -53,9 +53,36 @@ const Motion = (() => {
       kinematics.analyticalTwoLink(model, [x, y], branch, bounds).withinLimits);
   }
 
+  function planarRadialRange(model, limits) {
+    const [first, second] = model.lengths;
+    if (model.count === 1) return [first, first];
+    const [min, max] = limits[1];
+    const closest = Math.max(min, Math.min(0, max));
+    const farthest = Math.max(Math.abs(min), Math.abs(max));
+    const radius = degrees => {
+      const elbow = degrees * degreesToRadians;
+      return Math.hypot(first + second * Math.cos(elbow), second * Math.sin(elbow));
+    };
+    return [radius(farthest), radius(closest)];
+  }
+
+  function splitArc(radius, sweep, pointAt) {
+    // Split before constructing SVG arcs so full circles also have explicit endpoints.
+    const parts = Math.ceil(Math.abs(sweep) / Math.PI);
+    return Array.from({ length: parts }, (_, i) => ({
+      end: pointAt((i + 1) / parts), radius, sweep: sweep / parts
+    }));
+  }
+
   function planarWorkspaceContours(model, limits) {
     const [first, second] = model.lengths;
-    const [[baseMin, baseMax], [elbowMin, elbowMax]] = limits.map(pair => pair.map(degree => degree * degreesToRadians));
+    const [[baseMin, baseMax], elbowLimits] = limits.map(pair => pair.map(degree => degree * degreesToRadians));
+    if (model.count === 1) {
+      const point = angle => [first * Math.cos(angle), first * Math.sin(angle)];
+      const sweep = baseMax - baseMin;
+      return [{ start: point(baseMin), arcs: splitArc(first, sweep, t => point(baseMin + t * sweep)), closed: false }];
+    }
+    const [elbowMin, elbowMax] = elbowLimits;
     const point = ([base, elbow]) => [
       first * Math.cos(base) + second * Math.cos(base + elbow),
       first * Math.sin(base) + second * Math.sin(base + elbow)
@@ -73,12 +100,7 @@ const Motion = (() => {
           : second;
         // Equal links fully folded into the base give a single point for every base angle.
         if (radius < epsilon || sweep === 0) continue;
-        // SVG cannot describe a full circle with one endpoint arc.
-        const parts = Math.ceil(Math.abs(sweep) / Math.PI);
-        for (let part = 1; part <= parts; part++) {
-          const end = point([base + baseSweep * part / parts, elbow + elbowSweep * part / parts]);
-          arcs.push({ end, radius, sweep: sweep / parts });
-        }
+        arcs.push(...splitArc(radius, sweep, t => point([base + baseSweep * t, elbow + elbowSweep * t])));
       }
       return { start: point(corners[0]), arcs, closed };
     }
@@ -133,6 +155,6 @@ const Motion = (() => {
     return [...points.values()];
   }
 
-  return { evaluate, checkLimits, frameAt, planarWorkspaceContours, planarWorkspacePredicate, workspace };
+  return { evaluate, checkLimits, frameAt, planarRadialRange, planarWorkspaceContours, planarWorkspacePredicate, workspace };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = Motion;

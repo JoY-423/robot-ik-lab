@@ -50,6 +50,13 @@ const StewartRobot = (() => {
     return length >= stroke[0] - 1e-8 && length <= stroke[1] + 1e-8;
   }
 
+  function legSegments({ base, mount, length }) {
+    const barrelLength = 0.8 * stroke[0];
+    const shaftLength = stroke[1] - barrelLength + 20;
+    const pointAt = distance => base.map((value, axis) => value + (mount[axis] - value) * distance / length);
+    return { barrelEnd: pointAt(barrelLength), shaftStart: pointAt(length - shaftLength) };
+  }
+
   function evaluate(pose = homePose) {
     const center = pose.slice(0, 3);
     const rotation = orientation(pose.slice(3));
@@ -88,6 +95,6 @@ const StewartRobot = (() => {
     return { kind: 'sampled', points };
   }
 
-  return { evaluate, workspace, homePose, poseRanges, stroke };
+  return { evaluate, workspace, legSegments, homePose, poseRanges, stroke };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = StewartRobot;

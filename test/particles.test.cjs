@@ -140,6 +140,25 @@ test('Stewart six-leg section demo slices both outer sleeves and inner piston ro
   assert.ok(counts.includes(16) && counts.includes(10));
 });
 
+test('Stewart particles keep the shared barrel length when the pose changes', () => {
+  for (const pose of [stewart.homePose, [20, -15, 250, 15, -12, 18]]) {
+    const result = stewart.evaluate(pose);
+    assert.equal(result.kind, 'valid');
+    const parts = particles.build({ mechanism: { ...result, topology: 'stewart' } });
+    for (const [i, leg] of result.legs.entries()) {
+      const { barrelEnd } = stewart.legSegments(leg);
+      const tube = part(parts, `leg-${i}`);
+      // The first two faces cap the barrel in the particle geometry.
+      const [baseRing, endRing] = tube.faces;
+      const displacement = endRing[0].map((value, axis) => value - baseRing[0][axis]);
+      assert.ok(Math.abs(Math.hypot(...displacement) - 168) < 1e-8);
+      const center = endRing.reduce((sum, point) => sum.map((value, axis) =>
+        value + point[axis] / endRing.length), [0, 0, 0]);
+      assert.ok(Math.hypot(...center.map((value, axis) => value - barrelEnd[axis])) < 1e-8);
+    }
+  }
+});
+
 test('isolated particle view renders all three styles and prevents hidden parts from being clicked', () => {
   const fs = require('node:fs');
   const path = require('node:path');
@@ -212,4 +231,17 @@ test('isolated particle view renders all three styles and prevents hidden parts 
   listeners.pointerdown({ isPrimary: true, button: 0, pointerId: 1, clientX: otherClick.x, clientY: otherClick.y });
   listeners.pointerup({ isPrimary: true, button: 0, pointerId: 1, clientX: otherClick.x, clientY: otherClick.y });
   assert.equal(selections[0], otherClick.id);
+
+  const overlapPart = (id, color, center) => ({
+    id, label: id, color, center, points: [center], normals: [[0, -1, 0]],
+    edges: [0], wires: [], separation: [0, 0, 0]
+  });
+  const front = overlapPart('front', '#00ff00', [0.45, -100, 0]);
+  const rear = overlapPart('rear', '#ff0000', [0, 100, 0]);
+  view.update(scene, true, '', null, { parts: [front, rear], style: 'surface' });
+  view.orient('front');
+  selections.length = 0;
+  listeners.pointerdown({ isPrimary: true, button: 0, pointerId: 1, clientX: 319.6, clientY: 240 });
+  listeners.pointerup({ isPrimary: true, button: 0, pointerId: 1, clientX: 319.6, clientY: 240 });
+  assert.deepEqual(selections, ['front']);
 });

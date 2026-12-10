@@ -30,6 +30,7 @@ button:disabled,input:disabled{cursor:not-allowed;opacity:.55}
 .limit-row input{width:100%;display:block;margin-top:4px;padding:6px 4px;color:#f5ffff;background:#102034;border:1px solid #3a556b;border-radius:5px}
 @media(max-width:760px){.method-link{font-size:11px}.scenario-bar{gap:6px}.scenario-bar button{padding:7px}.playback{padding-inline:12px}#stage{min-height:260px}}
 .branch-compare{width:100%;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums;text-align:right}
+.branch-compare caption{text-align:left;padding:0 4px 6px}
 .branch-compare th,.branch-compare td{padding:7px 4px;border-bottom:1px solid #294356}
 .branch-compare th:first-child{text-align:left}
 .branch-compare thead{color:#adbecd}
