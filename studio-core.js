@@ -218,6 +218,170 @@ const RobotStudio = (() => {
     return { position: position(matrix), angles: [yaw / radians, pitch / radians, roll / radians], singular };
   }
 
-  return { evaluate, pose, workspace, jointRange, closureTolerance, alignRigid, forward, point, position, add, subtract, scale, dot };
+
+  function eigen3x3(sym) {
+    const a = sym.map(r => r.slice());
+    const v = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    for (let iter = 0; iter < 40; iter++) {
+      let p = 0, q = 1;
+      let maxOff = Math.abs(a[0][1]);
+      if (Math.abs(a[0][2]) > maxOff) { p = 0; q = 2; maxOff = Math.abs(a[0][2]); }
+      if (Math.abs(a[1][2]) > maxOff) { p = 1; q = 2; maxOff = Math.abs(a[1][2]); }
+      if (maxOff < 1e-11) break;
+      const phi = 0.5 * Math.atan2(2 * a[p][q], a[p][p] - a[q][q]);
+      const c = Math.cos(phi), s = Math.sin(phi);
+      const app = a[p][p], aqq = a[q][q], apq = a[p][q];
+      a[p][p] = c * c * app + 2 * s * c * apq + s * s * aqq;
+      a[q][q] = s * s * app - 2 * s * c * apq + c * c * aqq;
+      a[p][q] = a[q][p] = 0;
+      for (let k = 0; k < 3; k++) {
+        if (k !== p && k !== q) {
+          const akp = a[k][p], akq = a[k][q];
+          a[k][p] = a[p][k] = c * akp + s * akq;
+          a[k][q] = a[q][k] = -s * akp + c * akq;
+        }
+        const vkp = v[k][p], vkq = v[k][q];
+        v[k][p] = c * vkp + s * vkq;
+        v[k][q] = -s * vkp + c * vkq;
+      }
+    }
+    const order = [0, 1, 2].sort((i, j) => a[j][j] - a[i][i]);
+    const values = order.map(i => Math.max(0, a[i][i]));
+    const axes = order.map(i => [v[0][i], v[1][i], v[2][i]]);
+    // Enforce right-handed basis
+    if (dot(cross(axes[0], axes[1]), axes[2]) < 0) axes[2] = scale(axes[2], -1);
+    return { values, axes };
+  }
+
+  function serialJacobian(joints, arm) {
+    const endPos = position(arm.matrix);
+    return arm.segments.map((seg, i) => {
+      if (joints[i].type === 'P') {
+        // 100 mm/unit characteristic scale to balance prismatic vs revolute columns
+        return scale(seg.axis, 100);
+      }
+      return cross(seg.axis, subtract(endPos, seg.origin));
+    });
+  }
+
+  function manipulabilityEllipsoid(model) {
+    if (!model || model.topology !== 'serial' || !model.wrist || !model.wrist.length) return null;
+    const arm = forward(model.wrist);
+    const center = position(arm.matrix);
+    const cols = serialJacobian(model.wrist, arm);
+    const jjt = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+    for (const col of cols) {
+      for (let r = 0; r < 3; r++) {
+        for (let c = 0; c < 3; c++) jjt[r][c] += col[r] * col[c];
+      }
+    }
+    const { values, axes } = eigen3x3(jjt);
+    const sigmas = values.map(v => Math.sqrt(v));
+    const maxS = Math.max(sigmas[0], 1e-6);
+    const totalLen = model.wrist.reduce((s, j) => s + (j.length || 60), 0);
+    const refScale = Math.max(36, Math.min(72, totalLen * 0.17));
+    const radii = sigmas.map(s => Math.max(2.5, (s / maxS) * refScale));
+    const minSigma = model.wrist.length >= 3 ? sigmas[2] : (model.wrist.length === 2 ? sigmas[1] : sigmas[0]);
+    const conditionNumber = minSigma > 1e-6 ? sigmas[0] / minSigma : Infinity;
+    const activeMin = minSigma;
+    const isotropy = Math.min(1, activeMin / maxS);
+    const w = sigmas[0] * Math.max(sigmas[1], 1e-3) * Math.max(sigmas[2], 1e-3);
+    const status = (model.wrist.length >= 3 && sigmas[2] / maxS < 0.08) || conditionNumber > 18
+      ? 'singular'
+      : (conditionNumber > 7 || isotropy < 0.18 ? 'caution' : 'good');
+    return { center, axes, sigmas, radii, w, conditionNumber, isotropy, status };
+  }
+
+  function solve3x3(A, b) {
+    const m = A.map((r, i) => [...r, b[i]]);
+    for (let col = 0; col < 3; col++) {
+      let pivot = col;
+      for (let r = col + 1; r < 3; r++) {
+        if (Math.abs(m[r][col]) > Math.abs(m[pivot][col])) pivot = r;
+      }
+      [m[col], m[pivot]] = [m[pivot], m[col]];
+      const diag = m[col][col];
+      if (Math.abs(diag) < 1e-12) return [0, 0, 0];
+      for (let c = col; c < 4; c++) m[col][c] /= diag;
+      for (let r = 0; r < 3; r++) {
+        if (r === col) continue;
+        const f = m[r][col];
+        for (let c = col; c < 4; c++) m[r][c] -= f * m[col][c];
+      }
+    }
+    return [m[0][3], m[1][3], m[2][3]];
+  }
+
+  function solveSerialIK(model, target, options = {}) {
+    if (!model || model.topology !== 'serial' || !model.wrist?.length) return null;
+    const maxIter = options.maxIter ?? 28;
+    const tol = options.tolerance ?? 0.35;
+    const joints = model.wrist.map(j => ({ ...j }));
+    let arm = forward(joints);
+    let pos = position(arm.matrix);
+    let errVec = subtract(target, pos);
+    let err = norm(errVec);
+
+    for (let iter = 0; iter < maxIter && err > tol; iter++) {
+      // Raw Jacobian columns in mm per degree (R) or mm per mm (P)
+      const cols = arm.segments.map((seg, i) => {
+        if (joints[i].type === 'P') return seg.axis;
+        return scale(cross(seg.axis, subtract(pos, seg.origin)), radians);
+      });
+      // Build J * J^T + lambda^2 * I
+      const jjt = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+      for (let i = 0; i < cols.length; i++) {
+        const w = joints[i].type === 'P' ? 0.45 : 1.0;
+        const c = cols[i];
+        for (let r = 0; r < 3; r++) {
+          for (let k = 0; k < 3; k++) jjt[r][k] += w * c[r] * c[k];
+        }
+      }
+      const trace = jjt[0][0] + jjt[1][1] + jjt[2][2];
+      const lambda2 = Math.max(0.25, Math.min(25, trace * 0.04 + err * 0.02));
+      jjt[0][0] += lambda2;
+      jjt[1][1] += lambda2;
+      jjt[2][2] += lambda2;
+      const y = solve3x3(jjt, errVec);
+
+      const dq = cols.map((c, i) => {
+        const w = joints[i].type === 'P' ? 0.45 : 1.0;
+        const step = w * dot(c, y);
+        const cap = joints[i].type === 'P' ? 18 : 22;
+        return Math.max(-cap, Math.min(cap, step));
+      });
+
+      let improved = false;
+      for (const alpha of [1, 0.5, 0.25]) {
+        const trial = joints.map((j, i) => {
+          const lim = jointRange(j);
+          return { ...j, value: Math.max(-lim, Math.min(lim, j.value + alpha * dq[i])) };
+        });
+        const tArm = forward(trial);
+        const tPos = position(tArm.matrix);
+        const tErrVec = subtract(target, tPos);
+        const tErr = norm(tErrVec);
+        if (tErr < err - 1e-4) {
+          for (let i = 0; i < joints.length; i++) joints[i].value = trial[i].value;
+          arm = tArm;
+          pos = tPos;
+          errVec = tErrVec;
+          err = tErr;
+          improved = true;
+          break;
+        }
+      }
+      if (!improved) break;
+    }
+
+    return {
+      values: joints.map(j => Number(j.value.toFixed(2))),
+      position: pos,
+      error: err,
+      converged: err <= tol
+    };
+  }
+
+  return { evaluate, pose, workspace, jointRange, closureTolerance, alignRigid, forward, point, position, add, subtract, scale, dot, manipulabilityEllipsoid, solveSerialIK };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = RobotStudio;

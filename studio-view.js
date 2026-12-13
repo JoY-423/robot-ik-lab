@@ -1,4 +1,953 @@
+/* Studio 3D viewport: Three.js WebGL2 PBR renderer with seamless 2D Canvas fallback for headless/test environments. */
 function createStudioView(canvas, onSelect, onParticleSelect) {
+  if (typeof THREE !== 'undefined' && typeof StudioModels !== 'undefined') {
+    try {
+      return createWebGLStudioView(canvas, onSelect, onParticleSelect);
+    } catch (err) {
+      console.warn('WebGL studio view unavailable, falling back to 2D Canvas:', err);
+    }
+  }
+  return createCanvasStudioView(canvas, onSelect, onParticleSelect);
+}
+
+function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
+  const { add, subtract, scale, jointRange } = RobotStudio;
+  const renderer = new THREE.WebGLRenderer({
+    canvas,
+    antialias: true,
+    alpha: true,
+    preserveDrawingBuffer: true
+  });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.12;
+  renderer.outputEncoding = THREE.sRGBEncoding;
+
+  const threeScene = new THREE.Scene();
+  threeScene.environment = StudioModels.createSoftboxEnv(renderer);
+
+  // Lighting: 3-point studio rig
+  const hemiLight = new THREE.HemisphereLight(0xdff4ff, 0x162635, 0.72);
+  hemiLight.position.set(0, 0, 500);
+  threeScene.add(hemiLight);
+
+  const keyLight = new THREE.DirectionalLight(0xfff5e8, 1.35);
+  keyLight.position.set(340, -280, 520);
+  keyLight.castShadow = true;
+  keyLight.shadow.mapSize.set(2048, 2048);
+  keyLight.shadow.camera.near = 60;
+  keyLight.shadow.camera.far = 1600;
+  const sc = 420;
+  keyLight.shadow.camera.left = -sc;
+  keyLight.shadow.camera.right = sc;
+  keyLight.shadow.camera.top = sc;
+  keyLight.shadow.camera.bottom = -sc;
+  keyLight.shadow.bias = -0.0005;
+  threeScene.add(keyLight);
+
+  const rimLight = new THREE.DirectionalLight(0x6de9da, 0.65);
+  rimLight.position.set(-360, 320, 260);
+  threeScene.add(rimLight);
+
+  // Ground shadow receiver
+  const shadowMat = new THREE.ShadowMaterial({ opacity: 0.34 });
+  const groundPlane = new THREE.Mesh(new THREE.PlaneGeometry(3600, 3600), shadowMat);
+  groundPlane.receiveShadow = true;
+  groundPlane.position.z = -0.2;
+  threeScene.add(groundPlane);
+
+  // World grid group & content groups
+  const gridGroup = new THREE.Group();
+  const workspaceGroup = new THREE.Group();
+  const modelGroup = new THREE.Group();
+  const particleGroup = new THREE.Group();
+  const ellipsoidGroup = new THREE.Group();
+  const gizmoGroup = new THREE.Group();
+  const matrixHighlightGroup = new THREE.Group();
+  threeScene.add(gridGroup, workspaceGroup, modelGroup, particleGroup, ellipsoidGroup, gizmoGroup, matrixHighlightGroup);
+
+  // Cameras (Z-up)
+  const perspCamera = new THREE.PerspectiveCamera(36, 1, 5, 8000);
+  perspCamera.up.set(0, 0, 1);
+  const orthoCamera = new THREE.OrthographicCamera(-300, 300, 300, -300, -3000, 8000);
+  orthoCamera.up.set(0, 0, 1);
+
+  let projectionMode = 'perspective';
+  let currentTheme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+  let currentEffector = 'gripper';
+  let mats = StudioModels.createMaterials(currentTheme);
+
+  const cameraState = {
+    yaw: 0.72,
+    pitch: 0.5,
+    zoom: 1,
+    center: [0, 0, 100],
+    radius: 260
+  };
+  const targetCamera = { ...cameraState, center: cameraState.center.slice() };
+  let cameraAnimFrame;
+
+  let sceneData = null;
+  let workspaceData = null;
+  let inspected = '';
+  let particleParts = null;
+  let particleStyle = 'surface';
+  let particleCut = null;
+  let particleIsolated = false;
+  let separation = 0;
+  let explodeAnimFrame;
+  let ellipsoidData = null;
+  let gizmoState = { enabled: false, center: null, onDrag: null, activeAxis: '', hoverAxis: '' };
+  let matrixHighlightState = { matrix: null, mode: '' };
+  let cameraChangeCb = null;
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+  // Sprite textures for particles
+  function makeDiscTexture(soft = false) {
+    const c = document.createElement('canvas');
+    c.width = 64;
+    c.height = 64;
+    const g = c.getContext('2d');
+    const grad = g.createRadialGradient(32, 32, soft ? 2 : 16, 32, 32, 30);
+    if (soft) {
+      grad.addColorStop(0, 'rgba(255,255,255,1)');
+      grad.addColorStop(0.35, 'rgba(255,255,255,0.65)');
+      grad.addColorStop(1, 'rgba(255,255,255,0)');
+    } else {
+      grad.addColorStop(0, 'rgba(255,255,255,1)');
+      grad.addColorStop(0.75, 'rgba(255,255,255,0.95)');
+      grad.addColorStop(1, 'rgba(255,255,255,0)');
+    }
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 64, 64);
+    return new THREE.CanvasTexture(c);
+  }
+  const crispSprite = makeDiscTexture(false);
+  const softSprite = makeDiscTexture(true);
+
+  function clearGroup(group) {
+    while (group.children.length) {
+      const child = group.children.pop();
+      child.traverse?.(node => {
+        if (node.geometry) node.geometry.dispose();
+        if (node.material && node.material !== shadowMat && !Object.values(mats).includes(node.material) && !mats.accents.includes(node.material)) {
+          if (Array.isArray(node.material)) node.material.forEach(m => m.dispose());
+          else node.material.dispose();
+        }
+      });
+    }
+  }
+
+  function rebuildGrid() {
+    clearGroup(gridGroup);
+    const light = currentTheme === 'light';
+    const isBlue = Boolean(particleParts && particleStyle === 'blueprint');
+    const extent = Math.ceil(Math.max(cameraState.radius * 1.9, 350) / 50) * 50;
+    const step = extent > 700 ? 100 : 50;
+    const positions = [];
+    const colors = [];
+    const majorCol = new THREE.Color(isBlue ? 0x2c6c94 : light ? 0xb8c8d8 : 0x263c4d);
+    const xCol = new THREE.Color(light ? 0xd97777 : 0x6b4752);
+    const yCol = new THREE.Color(light ? 0x4ea377 : 0x3b665d);
+
+    for (let t = -extent; t <= extent; t += step) {
+      const cX = t === 0 ? xCol : majorCol;
+      positions.push(-extent, t, 0, extent, t, 0);
+      colors.push(cX.r, cX.g, cX.b, cX.r, cX.g, cX.b);
+      const cY = t === 0 ? yCol : majorCol;
+      positions.push(t, -extent, 0, t, extent, 0);
+      colors.push(cY.r, cY.g, cY.b, cY.r, cY.g, cY.b);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    const mat = new THREE.LineBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: particleParts ? (isBlue ? 0.72 : 0.35) : (light ? 0.85 : 0.7)
+    });
+    gridGroup.add(new THREE.LineSegments(g, mat));
+
+    // Small world origin axes
+    const origin = new THREE.Vector3(0, 0, 0.5);
+    gridGroup.add(new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), origin, 48, 0xf2796b, 9, 5));
+    gridGroup.add(new THREE.ArrowHelper(new THREE.Vector3(0, 1, 0), origin, 48, 0x6ce09a, 9, 5));
+    gridGroup.add(new THREE.ArrowHelper(new THREE.Vector3(0, 0, 1), origin, 48, 0x6fa8ff, 9, 5));
+  }
+
+  function rebuildWorkspace() {
+    clearGroup(workspaceGroup);
+    if (!workspaceData || particleParts) return;
+    if (workspaceData.kind === 'parallel-lift' && workspaceData.points.length === 2) {
+      const pts = workspaceData.points.map(p => new THREE.Vector3(...p));
+      const g = new THREE.BufferGeometry().setFromPoints(pts);
+      const l = new THREE.Line(g, new THREE.LineDashedMaterial({ color: 0x74e8d4, dashSize: 6, gapSize: 5 }));
+      l.computeLineDistances();
+      workspaceGroup.add(l);
+      return;
+    }
+    if (!workspaceData.points?.length) return;
+    const pts = workspaceData.points;
+    let minZ = Infinity, maxZ = -Infinity;
+    for (const p of pts) {
+      if (p[2] < minZ) minZ = p[2];
+      if (p[2] > maxZ) maxZ = p[2];
+    }
+    const span = Math.max(1e-5, maxZ - minZ);
+    const pos = new Float32Array(pts.length * 3);
+    const col = new Float32Array(pts.length * 3);
+    const lowC = new THREE.Color(currentTheme === 'light' ? 0x2563eb : 0x6c9bf5);
+    const midC = new THREE.Color(currentTheme === 'light' ? 0x0d9488 : 0x5ed6cc);
+    const hiC = new THREE.Color(currentTheme === 'light' ? 0x16a34a : 0x9ceea8);
+    const tmp = new THREE.Color();
+
+    for (let i = 0; i < pts.length; i++) {
+      const [x, y, z] = pts[i];
+      pos[i * 3] = x;
+      pos[i * 3 + 1] = y;
+      pos[i * 3 + 2] = z;
+      const t = (z - minZ) / span;
+      if (t < 0.5) tmp.lerpColors(lowC, midC, t * 2);
+      else tmp.lerpColors(midC, hiC, (t - 0.5) * 2);
+      col[i * 3] = tmp.r;
+      col[i * 3 + 1] = tmp.g;
+      col[i * 3 + 2] = tmp.b;
+    }
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geom.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    const mat = new THREE.PointsMaterial({
+      size: workspaceData.kind === 'serial-samples' ? 5.2 : 6.2,
+      map: crispSprite,
+      vertexColors: true,
+      transparent: true,
+      opacity: currentTheme === 'light' ? 0.52 : 0.55,
+      depthWrite: false
+    });
+    workspaceGroup.add(new THREE.Points(geom, mat));
+  }
+
+  function rebuildModels() {
+    clearGroup(modelGroup);
+    if (!sceneData || particleParts) return;
+    const opts = { theme: currentTheme, effector: currentEffector };
+    if (sceneData.mechanism) {
+      const built = sceneData.mechanism.topology === 'delta'
+        ? StudioModels.buildDelta(sceneData.mechanism, mats, opts)
+        : StudioModels.buildStewart(sceneData.mechanism, mats, opts);
+      modelGroup.add(built);
+    } else {
+      modelGroup.add(StudioModels.buildSerialAndParallel(sceneData, mats, inspected, opts));
+    }
+  }
+
+  function rebuildParticles() {
+    clearGroup(particleGroup);
+    if (!particleParts) return;
+    const isolatedActive = Boolean(particleIsolated && inspected);
+    const activeParts = isolatedActive ? particleParts.filter(p => p.id === inspected) : particleParts;
+
+    // Global cutaway reference frame (kept visible even when exploded, slightly translucent)
+    if (particleCut && particleCut.ranges) {
+      const { axis, value, ranges } = particleCut;
+      const [u, v] = [0, 1, 2].filter(i => i !== axis);
+      const pad = 16;
+      const corners = [[0, 0], [1, 0], [1, 1], [0, 1]].map(([i, j]) => {
+        const c = [0, 0, 0];
+        c[axis] = value;
+        c[u] = ranges[u][i] + (i ? pad : -pad);
+        c[v] = ranges[v][j] + (j ? pad : -pad);
+        return new THREE.Vector3(...c);
+      });
+      const frameLoop = new THREE.BufferGeometry().setFromPoints([...corners, corners[0]]);
+      particleGroup.add(new THREE.Line(frameLoop, new THREE.LineBasicMaterial({
+        color: particleStyle === 'blueprint' ? 0x5cc8ff : 0xffd48a,
+        transparent: true,
+        opacity: separation > 0 ? 0.42 : 0.85
+      })));
+      // Translucent cutting plane quad
+      const quadGeom = new THREE.BufferGeometry();
+      const qVerts = new Float32Array([
+        corners[0].x, corners[0].y, corners[0].z,
+        corners[1].x, corners[1].y, corners[1].z,
+        corners[2].x, corners[2].y, corners[2].z,
+        corners[0].x, corners[0].y, corners[0].z,
+        corners[2].x, corners[2].y, corners[2].z,
+        corners[3].x, corners[3].y, corners[3].z
+      ]);
+      quadGeom.setAttribute('position', new THREE.BufferAttribute(qVerts, 3));
+      particleGroup.add(new THREE.Mesh(quadGeom, new THREE.MeshBasicMaterial({
+        color: particleStyle === 'blueprint' ? 0x38bdf8 : 0xe9b76a,
+        transparent: true,
+        opacity: separation > 0 ? 0.05 : 0.1,
+        side: THREE.DoubleSide,
+        depthWrite: false
+      })));
+    }
+
+    for (const part of activeParts) {
+      const selected = part.id === inspected;
+      const faded = !isolatedActive && Boolean(inspected) && !selected;
+      const shift = scale(part.separation, separation);
+      const partObj = new THREE.Group();
+
+      // Assembly guide line when exploded
+      if (separation > 0.03 && !faded) {
+        const gLine = new THREE.BufferGeometry().setFromPoints([
+          new THREE.Vector3(...part.center),
+          new THREE.Vector3(...add(part.center, shift))
+        ]);
+        const guide = new THREE.Line(gLine, new THREE.LineDashedMaterial({
+          color: selected ? 0xffd782 : 0x6ea6c4,
+          dashSize: 4,
+          gapSize: 4,
+          transparent: true,
+          opacity: 0.45
+        }));
+        guide.computeLineDistances();
+        particleGroup.add(guide);
+      }
+
+      const positions = [];
+      const colors = [];
+      const baseColor = new THREE.Color(selected ? '#ffe6a3' : part.color);
+      const cutColor = new THREE.Color('#ffe08a');
+
+      for (let i = 0; i < part.points.length; i++) {
+        const pt = part.points[i];
+        if (particleCut && !StudioParticles.kept(pt, particleCut)) continue;
+        const w = add(pt, shift);
+        positions.push(w[0], w[1], w[2]);
+        const nearCut = particleCut && Math.abs(pt[particleCut.axis] - particleCut.value) < 4.5;
+        const c = nearCut ? cutColor : baseColor;
+        colors.push(c.r, c.g, c.b);
+      }
+
+      if (positions.length) {
+        const pg = new THREE.BufferGeometry();
+        pg.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+        pg.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+        const isNebula = particleStyle === 'nebula';
+        const isBlue = particleStyle === 'blueprint';
+        const styleId = isNebula ? 2 : isBlue ? 1 : 0;
+        const pMat = new THREE.ShaderMaterial({
+          uniforms: {
+            uSize: { value: isNebula ? (selected ? 12.0 : 9.2) : isBlue ? (selected ? 5.8 : 4.2) : (selected ? 7.8 : 6.0) },
+            uOpacity: { value: faded ? 0.14 : (isNebula ? 0.72 : isBlue ? 0.80 : 0.96) },
+            uStyle: { value: styleId },
+            uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2) }
+          },
+          vertexShader: `
+            uniform float uSize;
+            uniform float uPixelRatio;
+            varying vec3 vColor;
+            void main() {
+              vColor = color;
+              vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+              float persp = projectionMatrix[3][3] > 0.5 ? 1.0 : clamp(380.0 / max(40.0, -mvPos.z), 0.45, 2.2);
+              gl_PointSize = uSize * uPixelRatio * persp;
+              gl_Position = projectionMatrix * mvPos;
+            }
+          `,
+          fragmentShader: `
+            uniform float uOpacity;
+            uniform int uStyle;
+            varying vec3 vColor;
+            void main() {
+              vec2 uv = gl_PointCoord * 2.0 - 1.0;
+              float r2 = dot(uv, uv);
+              if (r2 > 1.0) discard;
+              float r = sqrt(r2);
+              vec3 col = vColor;
+              float alpha = uOpacity;
+              if (uStyle == 2) {
+                float glow = exp(-r2 * 2.8);
+                col = mix(vColor, vec3(1.0), glow * 0.42);
+                alpha *= glow;
+              } else if (uStyle == 1) {
+                float ring = smoothstep(0.45, 0.72, r) * (1.0 - smoothstep(0.84, 1.0, r));
+                float core = 1.0 - smoothstep(0.0, 0.48, r);
+                alpha *= max(ring * 0.95, core * 0.55);
+              } else {
+                vec3 n = vec3(uv.x, -uv.y, sqrt(max(0.0, 1.0 - r2)));
+                float diff = clamp(dot(n, normalize(vec3(0.42, 0.52, 0.75))), 0.25, 1.0);
+                float spec = pow(clamp(dot(n, normalize(vec3(0.28, 0.35, 0.88))), 0.0, 1.0), 14.0);
+                col = vColor * (0.48 + 0.62 * diff) + vec3(0.22) * spec;
+                alpha *= 1.0 - smoothstep(0.82, 1.0, r);
+              }
+              gl_FragColor = vec4(col, alpha);
+            }
+          `,
+          vertexColors: true,
+          transparent: true,
+          blending: isNebula ? THREE.AdditiveBlending : THREE.NormalBlending,
+          depthWrite: !isNebula && !faded
+        });
+        const ptsMesh = new THREE.Points(pg, pMat);
+        ptsMesh.userData.pickKey = part.id;
+        partObj.add(ptsMesh);
+      }
+
+      // Blueprint CAD edges
+      if (particleStyle === 'blueprint' && part.wires?.length) {
+        const wirePos = [];
+        for (const [wA, wB] of part.wires) {
+          const clipped = StudioParticles.clipSegment(wA, wB, particleCut);
+          if (!clipped) continue;
+          const a = add(clipped[0], shift), b = add(clipped[1], shift);
+          wirePos.push(a[0], a[1], a[2], b[0], b[1], b[2]);
+        }
+        if (wirePos.length) {
+          const wg = new THREE.BufferGeometry();
+          wg.setAttribute('position', new THREE.Float32BufferAttribute(wirePos, 3));
+          const wLines = new THREE.LineSegments(wg, new THREE.LineBasicMaterial({
+            color: selected ? 0xffe8ad : 0x5cd6ff,
+            transparent: true,
+            opacity: faded ? 0.14 : 0.78
+          }));
+          wLines.userData.pickKey = part.id;
+          partObj.add(wLines);
+        }
+      }
+
+      // Golden cutaway section edges
+      if (particleCut) {
+        const secPos = [];
+        for (const [eA, eB] of StudioParticles.section(part, particleCut)) {
+          const a = add(eA, shift), b = add(eB, shift);
+          secPos.push(a[0], a[1], a[2], b[0], b[1], b[2]);
+        }
+        if (secPos.length) {
+          const sg = new THREE.BufferGeometry();
+          sg.setAttribute('position', new THREE.Float32BufferAttribute(secPos, 3));
+          const sLines = new THREE.LineSegments(sg, new THREE.LineBasicMaterial({
+            color: selected ? 0xfff0ba : 0xffd578,
+            transparent: true,
+            opacity: faded ? 0.3 : 1
+          }));
+          sLines.userData.pickKey = part.id;
+          partObj.add(sLines);
+
+          // Translucent section cap fan from section centroid
+          if (secPos.length >= 18) {
+            let cx = 0, cy = 0, cz = 0;
+            const nPts = secPos.length / 3;
+            for (let k = 0; k < secPos.length; k += 3) {
+              cx += secPos[k]; cy += secPos[k + 1]; cz += secPos[k + 2];
+            }
+            cx /= nPts; cy /= nPts; cz /= nPts;
+            const capVerts = [];
+            for (let k = 0; k < secPos.length; k += 6) {
+              capVerts.push(cx, cy, cz, secPos[k], secPos[k + 1], secPos[k + 2], secPos[k + 3], secPos[k + 4], secPos[k + 5]);
+            }
+            const capGeo = new THREE.BufferGeometry();
+            capGeo.setAttribute('position', new THREE.Float32BufferAttribute(capVerts, 3));
+            const capMesh = new THREE.Mesh(capGeo, new THREE.MeshBasicMaterial({
+              color: selected ? 0xffe49e : 0xf4b961,
+              transparent: true,
+              opacity: faded ? 0.06 : 0.24,
+              side: THREE.DoubleSide,
+              depthWrite: false
+            }));
+            capMesh.userData.pickKey = part.id;
+            partObj.add(capMesh);
+          }
+        }
+      }
+
+      particleGroup.add(partObj);
+    }
+  }
+
+  function activeCamera() {
+    return projectionMode === 'ortho' ? orthoCamera : perspCamera;
+  }
+
+  function updateCameraMatrices(width, height) {
+    const aspect = width / Math.max(1, height);
+    const { yaw, pitch, zoom, center, radius } = cameraState;
+    const dist = (radius * 2.85) / zoom;
+    const cp = Math.cos(pitch), sp = Math.sin(pitch);
+    const cx = center[0] + dist * Math.sin(yaw) * cp;
+    const cy = center[1] - dist * Math.cos(yaw) * cp;
+    const cz = center[2] + dist * sp;
+
+    perspCamera.aspect = aspect;
+    perspCamera.position.set(cx, cy, cz);
+    perspCamera.lookAt(center[0], center[1], center[2]);
+    perspCamera.updateProjectionMatrix();
+
+    const halfH = (radius * 1.15) / zoom;
+    orthoCamera.left = -halfH * aspect;
+    orthoCamera.right = halfH * aspect;
+    orthoCamera.top = halfH;
+    orthoCamera.bottom = -halfH;
+    orthoCamera.position.set(cx, cy, cz);
+    orthoCamera.lookAt(center[0], center[1], center[2]);
+    orthoCamera.updateProjectionMatrix();
+    if (cameraChangeCb) cameraChangeCb({ yaw, pitch });
+  }
+
+  function renderFrame() {
+    const rect = canvas.getBoundingClientRect();
+    const width = rect.width || canvas.clientWidth || 640;
+    const height = rect.height || canvas.clientHeight || 460;
+    if (width === 0 || height === 0) return;
+    renderer.setSize(width, height, false);
+    updateCameraMatrices(width, height);
+    renderer.render(threeScene, activeCamera());
+  }
+
+  function animateCameraToTarget() {
+    cancelAnimationFrame(cameraAnimFrame);
+    if (reducedMotion.matches) {
+      Object.assign(cameraState, targetCamera, { center: targetCamera.center.slice() });
+      renderFrame();
+      return;
+    }
+    const start = { ...cameraState, center: cameraState.center.slice() };
+    const t0 = performance.now();
+    const dur = 340;
+    function step(now) {
+      const p = Math.min(1, (now - t0) / dur);
+      const e = 1 - Math.pow(1 - p, 3);
+      cameraState.yaw = start.yaw + (targetCamera.yaw - start.yaw) * e;
+      cameraState.pitch = start.pitch + (targetCamera.pitch - start.pitch) * e;
+      cameraState.zoom = start.zoom + (targetCamera.zoom - start.zoom) * e;
+      cameraState.radius = start.radius + (targetCamera.radius - start.radius) * e;
+      for (let i = 0; i < 3; i++) {
+        cameraState.center[i] = start.center[i] + (targetCamera.center[i] - start.center[i]) * e;
+      }
+      renderFrame();
+      if (p < 1) cameraAnimFrame = requestAnimationFrame(step);
+      else cameraAnimFrame = undefined;
+    }
+    cameraAnimFrame = requestAnimationFrame(step);
+  }
+
+  function fit(animate = false) {
+    if (!sceneData) return;
+    let points = [];
+    if (particleParts?.length) {
+      points = particleParts.flatMap(p => p.points);
+    } else {
+      points = sceneData.chains.flatMap(chain => chain.segments.flatMap(s => [s.origin, s.actuator, s.end]));
+      for (const { segments } of sceneData.chains) {
+        for (const segment of segments) {
+          if (segment.type !== 'P') continue;
+          const travel = jointRange(segment) + (sceneData.platform ? 0 : 18);
+          for (const side of [-1, 1]) points.push(add(segment.origin, scale(segment.axis, side * travel)));
+        }
+      }
+      if (sceneData.platform) points.push(...sceneData.platform.outline);
+      if (sceneData.mechanism) {
+        const { legs, baseOutline = [], platformOutline = [] } = sceneData.mechanism;
+        points.push(...baseOutline, ...platformOutline);
+        for (const leg of legs) {
+          points.push(leg.base);
+          if (leg.elbow) points.push(...leg.elbowPair, ...(leg.mounts ?? []));
+          if (leg.mount) points.push(leg.mount);
+        }
+      }
+      if (workspaceData?.points?.length) points.push(...workspaceData.points);
+    }
+    if (!points.length) return;
+    const ranges = [0, 1, 2].map(i => [Math.min(...points.map(p => p[i])), Math.max(...points.map(p => p[i]))]);
+    targetCamera.center = ranges.map(([lo, hi]) => (lo + hi) / 2);
+    targetCamera.radius = Math.max(140, Math.hypot(...ranges.map(([lo, hi]) => hi - lo)) * 0.56);
+    targetCamera.zoom = 1;
+    if (animate) {
+      animateCameraToTarget();
+    } else {
+      cameraState.center = targetCamera.center.slice();
+      cameraState.radius = targetCamera.radius;
+      cameraState.zoom = 1;
+      rebuildGrid();
+      renderFrame();
+    }
+  }
+
+  function update(result, shouldFit = false, selection = '', reachable = null, particle = null) {
+    sceneData = result;
+    workspaceData = reachable;
+    inspected = selection;
+    particleParts = particle?.parts ?? null;
+    particleStyle = particle?.style ?? 'surface';
+    particleCut = particle?.cut ?? null;
+    particleIsolated = Boolean(particle?.isolated && selection);
+    if (!particle) {
+      cancelAnimationFrame(explodeAnimFrame);
+      explodeAnimFrame = undefined;
+      separation = 0;
+      particleIsolated = false;
+    }
+    rebuildModels();
+    rebuildWorkspace();
+    rebuildParticles();
+    if (shouldFit) fit(false);
+    else {
+      rebuildGrid();
+      renderFrame();
+    }
+  }
+
+  function selectParticle(key, isolated = particleIsolated) {
+    inspected = key;
+    particleIsolated = Boolean(isolated && key);
+    rebuildParticles();
+    renderFrame();
+  }
+
+  function setParticleDisplay({ style, cut, isolated = particleIsolated }) {
+    particleStyle = style;
+    particleCut = cut;
+    particleIsolated = Boolean(isolated && inspected);
+    rebuildGrid();
+    rebuildParticles();
+    renderFrame();
+  }
+
+  function setExploded(exploded) {
+    cancelAnimationFrame(explodeAnimFrame);
+    explodeAnimFrame = undefined;
+    const target = Number(exploded);
+    if (reducedMotion.matches) {
+      separation = target;
+      rebuildParticles();
+      renderFrame();
+      return;
+    }
+    const from = separation, started = performance.now();
+    function frame(now) {
+      const p = Math.min(1, (now - started) / 520);
+      const eased = p * p * (3 - 2 * p);
+      separation = from + (target - from) * eased;
+      rebuildParticles();
+      renderFrame();
+      explodeAnimFrame = p < 1 ? requestAnimationFrame(frame) : undefined;
+    }
+    explodeAnimFrame = requestAnimationFrame(frame);
+  }
+
+  function orient(view) {
+    if (view === 'fit') { fit(true); return; }
+    const presets = {
+      iso: [0.72, 0.5],
+      front: [0, 0.02],
+      back: [Math.PI, 0.02],
+      right: [Math.PI / 2, 0.02],
+      left: [-Math.PI / 2, 0.02],
+      top: [0, 1.54],
+      bottom: [0, -1.52]
+    };
+    if (!presets[view]) return;
+    [targetCamera.yaw, targetCamera.pitch] = presets[view];
+    targetCamera.center = cameraState.center.slice();
+    targetCamera.radius = cameraState.radius;
+    targetCamera.zoom = cameraState.zoom;
+    animateCameraToTarget();
+  }
+
+  function zoomBy(factor) {
+    const z = Math.max(0.35, Math.min(5, cameraState.zoom * factor));
+    cameraState.zoom = targetCamera.zoom = z;
+    renderFrame();
+  }
+
+  function setTheme(theme) {
+    currentTheme = theme === 'light' ? 'light' : 'dark';
+    mats = StudioModels.createMaterials(currentTheme);
+    shadowMat.opacity = currentTheme === 'light' ? 0.18 : 0.36;
+    hemiLight.intensity = currentTheme === 'light' ? 0.95 : 0.72;
+    rebuildGrid();
+    rebuildModels();
+    rebuildWorkspace();
+    rebuildEllipsoid();
+    rebuildGizmo();
+    rebuildMatrixHighlight();
+    renderFrame();
+  }
+
+  function setEffector(type) {
+    currentEffector = type || 'gripper';
+    rebuildModels();
+    renderFrame();
+  }
+
+  function setProjection(mode) {
+    projectionMode = mode === 'ortho' ? 'ortho' : 'perspective';
+    renderFrame();
+  }
+
+  function rebuildEllipsoid() {
+    clearGroup(ellipsoidGroup);
+    if (!ellipsoidData || particleParts) return;
+    ellipsoidGroup.add(StudioModels.buildManipulabilityEllipsoid(ellipsoidData, currentTheme));
+  }
+
+  function setEllipsoid(data) {
+    ellipsoidData = data || null;
+    rebuildEllipsoid();
+    renderFrame();
+  }
+
+  function rebuildGizmo() {
+    clearGroup(gizmoGroup);
+    if (!gizmoState.enabled || !gizmoState.center || particleParts) return;
+    const hot = gizmoState.activeAxis || gizmoState.hoverAxis;
+    gizmoGroup.add(StudioModels.buildTranslationGizmo(gizmoState.center, hot));
+  }
+
+  function setGizmo(enabled, center, onDrag) {
+    gizmoState.enabled = Boolean(enabled);
+    gizmoState.center = center ? center.slice() : null;
+    if (typeof onDrag === 'function') gizmoState.onDrag = onDrag;
+    rebuildGizmo();
+    renderFrame();
+  }
+
+  function rebuildMatrixHighlight() {
+    clearGroup(matrixHighlightGroup);
+    if (!matrixHighlightState.matrix || !matrixHighlightState.mode || particleParts) return;
+    matrixHighlightGroup.add(StudioModels.buildMatrixHighlight(matrixHighlightState.matrix, matrixHighlightState.mode));
+  }
+
+  function setMatrixHighlight(matrix, mode) {
+    matrixHighlightState = { matrix: matrix || null, mode: mode || '' };
+    rebuildMatrixHighlight();
+    renderFrame();
+  }
+
+  function onCameraChange(cb) {
+    cameraChangeCb = typeof cb === 'function' ? cb : null;
+    if (cameraChangeCb) cameraChangeCb({ yaw: cameraState.yaw, pitch: cameraState.pitch });
+  }
+
+  function exportPNG() {
+    renderFrame();
+    return canvas.toDataURL('image/png');
+  }
+
+  // Pointer & Touch interaction (Orbit, Pan, Pinch-to-Zoom, Raycast Pick)
+  const raycaster = new THREE.Raycaster();
+  raycaster.params.Points.threshold = 12;
+  raycaster.params.Line.threshold = 8;
+  const activePointers = new Map();
+  let drag = null;
+  let pinchDist = 0;
+
+  function panByPixels(dx, dy) {
+    const rect = canvas.getBoundingClientRect();
+    const scaleFactor = (cameraState.radius * 2.2) / (cameraState.zoom * Math.max(1, rect.height));
+    const { yaw, pitch } = cameraState;
+    const right = [Math.cos(yaw), Math.sin(yaw), 0];
+    const up = [-Math.sin(yaw) * Math.sin(pitch), Math.cos(yaw) * Math.sin(pitch), Math.cos(pitch)];
+    for (let i = 0; i < 3; i++) {
+      cameraState.center[i] -= right[i] * dx * scaleFactor - up[i] * dy * scaleFactor;
+    }
+    targetCamera.center = cameraState.center.slice();
+  }
+
+  function projectRayOnAxis(ray, axisOrigin, axisDir) {
+    const w0 = new THREE.Vector3().subVectors(axisOrigin, ray.origin);
+    const a = axisDir.dot(axisDir);
+    const b = axisDir.dot(ray.direction);
+    const c = ray.direction.dot(ray.direction);
+    const d = axisDir.dot(w0);
+    const e = ray.direction.dot(w0);
+    const denom = a * c - b * b;
+    if (Math.abs(denom) < 1e-6) return 0;
+    return (b * e - c * d) / denom;
+  }
+
+  canvas.addEventListener('contextmenu', e => e.preventDefault());
+
+  canvas.addEventListener('pointerdown', event => {
+    activePointers.set(event.pointerId, [event.clientX, event.clientY]);
+    canvas.setPointerCapture(event.pointerId);
+    if (activePointers.size === 2) {
+      const pts = [...activePointers.values()];
+      pinchDist = Math.hypot(pts[0][0] - pts[1][0], pts[0][1] - pts[1][1]);
+      drag = null;
+      return;
+    }
+    if (event.isPrimary) {
+      if (gizmoState.enabled && gizmoState.center && !particleParts && event.button === 0 && !event.shiftKey) {
+        const rect = canvas.getBoundingClientRect();
+        const ndc = new THREE.Vector2(
+          ((event.clientX - rect.left) / rect.width) * 2 - 1,
+          -((event.clientY - rect.top) / rect.height) * 2 + 1
+        );
+        raycaster.setFromCamera(ndc, activeCamera());
+        const gHits = raycaster.intersectObjects(gizmoGroup.children, true);
+        const axisHit = gHits.find(h => h.object?.userData?.gizmoAxis);
+        if (axisHit) {
+          const axisKey = axisHit.object.userData.gizmoAxis;
+          const axisIdx = axisKey === 'x' ? 0 : axisKey === 'y' ? 1 : 2;
+          const origin = new THREE.Vector3(...gizmoState.center);
+          const dir = new THREE.Vector3(axisIdx === 0 ? 1 : 0, axisIdx === 1 ? 1 : 0, axisIdx === 2 ? 1 : 0);
+          const t0 = projectRayOnAxis(raycaster.ray, origin, dir);
+          gizmoState.activeAxis = axisKey;
+          rebuildGizmo();
+          renderFrame();
+          drag = {
+            start: [event.clientX, event.clientY],
+            last: [event.clientX, event.clientY],
+            moving: true,
+            mode: 'gizmo',
+            axisKey,
+            axisIdx,
+            origin: gizmoState.center.slice(),
+            dir,
+            t0
+          };
+          return;
+        }
+      }
+      const mode = (event.button === 2 || event.button === 1 || event.shiftKey) ? 'pan' : 'orbit';
+      drag = { start: [event.clientX, event.clientY], last: [event.clientX, event.clientY], moving: false, mode };
+    }
+  });
+
+  canvas.addEventListener('pointermove', event => {
+    if (!activePointers.has(event.pointerId)) {
+      if (gizmoState.enabled && gizmoState.center && !particleParts) {
+        const rect = canvas.getBoundingClientRect();
+        const ndc = new THREE.Vector2(
+          ((event.clientX - rect.left) / rect.width) * 2 - 1,
+          -((event.clientY - rect.top) / rect.height) * 2 + 1
+        );
+        raycaster.setFromCamera(ndc, activeCamera());
+        const gHits = raycaster.intersectObjects(gizmoGroup.children, true);
+        const hover = gHits.find(h => h.object?.userData?.gizmoAxis)?.object?.userData?.gizmoAxis || '';
+        if (hover !== gizmoState.hoverAxis) {
+          gizmoState.hoverAxis = hover;
+          canvas.style.cursor = hover ? 'move' : '';
+          rebuildGizmo();
+          renderFrame();
+        }
+      }
+      return;
+    }
+    activePointers.set(event.pointerId, [event.clientX, event.clientY]);
+    if (activePointers.size === 2) {
+      const pts = [...activePointers.values()];
+      const nextDist = Math.hypot(pts[0][0] - pts[1][0], pts[0][1] - pts[1][1]);
+      if (pinchDist > 4) zoomBy(nextDist / pinchDist);
+      pinchDist = nextDist;
+      return;
+    }
+    if (!drag || !event.isPrimary) return;
+    const cur = [event.clientX, event.clientY];
+    if (!drag.moving && Math.hypot(cur[0] - drag.start[0], cur[1] - drag.start[1]) < 5) return;
+    drag.moving = true;
+    const dx = cur[0] - drag.last[0], dy = cur[1] - drag.last[1];
+    cancelAnimationFrame(cameraAnimFrame);
+    if (drag.mode === 'gizmo') {
+      const rect = canvas.getBoundingClientRect();
+      const ndc = new THREE.Vector2(
+        ((event.clientX - rect.left) / rect.width) * 2 - 1,
+        -((event.clientY - rect.top) / rect.height) * 2 + 1
+      );
+      raycaster.setFromCamera(ndc, activeCamera());
+      const t = projectRayOnAxis(raycaster.ray, new THREE.Vector3(...drag.origin), drag.dir);
+      const delta = Math.max(-280, Math.min(280, t - drag.t0));
+      const nextTarget = drag.origin.slice();
+      nextTarget[drag.axisIdx] += delta;
+      if (gizmoState.onDrag) gizmoState.onDrag(nextTarget);
+      drag.last = cur;
+      return;
+    } else if (drag.mode === 'pan') {
+      panByPixels(dx, dy);
+    } else {
+      cameraState.yaw += dx * 0.0085;
+      cameraState.pitch = Math.max(-1.48, Math.min(1.55, cameraState.pitch + dy * 0.0085));
+      targetCamera.yaw = cameraState.yaw;
+      targetCamera.pitch = cameraState.pitch;
+    }
+    drag.last = cur;
+    renderFrame();
+  });
+
+  canvas.addEventListener('pointerup', event => {
+    activePointers.delete(event.pointerId);
+    if (!drag || !event.isPrimary) return;
+    if (drag.mode === 'gizmo') {
+      gizmoState.activeAxis = '';
+      rebuildGizmo();
+      renderFrame();
+    }
+    const wasClick = !drag.moving && drag.mode === 'orbit';
+    drag = null;
+    if (!wasClick) return;
+
+    const rect = canvas.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((event.clientX - rect.left) / rect.width) * 2 - 1,
+      -((event.clientY - rect.top) / rect.height) * 2 + 1
+    );
+    raycaster.setFromCamera(ndc, activeCamera());
+    const targetGroup = particleParts ? particleGroup : modelGroup;
+    const hits = raycaster.intersectObjects(targetGroup.children, true);
+    let hitKey = '';
+    for (const hit of hits) {
+      if (hit.object?.userData?.pickKey) {
+        hitKey = hit.object.userData.pickKey;
+        break;
+      }
+    }
+    if (particleParts && particleIsolated && inspected && !hitKey) return;
+    (particleParts ? onParticleSelect : onSelect)(hitKey);
+  });
+
+  canvas.addEventListener('lostpointercapture', event => {
+    activePointers.delete(event.pointerId);
+    if (activePointers.size === 0) drag = null;
+  });
+
+  canvas.addEventListener('wheel', event => {
+    event.preventDefault();
+    zoomBy(Math.exp(-event.deltaY * 0.001));
+  }, { passive: false });
+
+  canvas.addEventListener('keydown', event => {
+    const dirs = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
+    const d = dirs[event.key];
+    if (!d) return;
+    event.preventDefault();
+    cameraState.yaw += d[0] * 0.13;
+    cameraState.pitch = Math.max(-1.48, Math.min(1.55, cameraState.pitch + d[1] * 0.13));
+    targetCamera.yaw = cameraState.yaw;
+    targetCamera.pitch = cameraState.pitch;
+    renderFrame();
+  });
+
+  new ResizeObserver(renderFrame).observe(canvas);
+  rebuildGrid();
+
+  return {
+    update,
+    orient,
+    zoomBy,
+    setExploded,
+    selectParticle,
+    setParticleDisplay,
+    setTheme,
+    setEffector,
+    setProjection,
+    setEllipsoid,
+    setGizmo,
+    setMatrixHighlight,
+    onCameraChange,
+    exportPNG,
+    engine: 'webgl'
+  };
+}
+
+/* Original 2D Canvas fallback (preserved for headless Node vm tests and non-WebGL environments). */
+function createCanvasStudioView(canvas, onSelect, onParticleSelect) {
   const { add, subtract, scale, dot, point, position, jointRange, closureTolerance } = RobotStudio;
   const ctx = canvas.getContext('2d');
   const colors = ['#63e8d4', '#9eb4ff', '#f6bc77', '#d2a4ff', '#8ac8ec', '#e6a9ba', '#a9dd81', '#f5dc85'];
@@ -206,7 +1155,6 @@ function createStudioView(canvas, onSelect, onParticleSelect) {
       for (const end of [low, high]) circle(end, 4, '#122833', '#7ee8cb');
     } else if (workspace?.kind.endsWith('-samples') && workspace.points.length) {
       const serial = workspace.kind === 'serial-samples';
-      // Keep a quiet band around the projected arm, including end-on views.
       const body = serial ? scene.chains.flatMap(({ segments }) => segments.flatMap(segment => {
         const { origin, actuator, end, axis, type } = segment;
         const alongAxis = (center, length) => [-length, length].map(offset => add(center, scale(axis, offset)));
@@ -291,7 +1239,6 @@ function createStudioView(canvas, onSelect, onParticleSelect) {
           line(start,moving,'#aec3d4',2);
           circle(start,3,'#142835','#718fa0');
         } else {
-          // The guide is fixed to the parent link; the carriage travels on the guide.
           tube(low,high,'#55798d',5.5);
           for (const stop of [low, high]) circle(stop,5.5,'#344d5c','#8faabd');
           circle(start,6,'#294657','#bbcfd9');
@@ -532,7 +1479,6 @@ function createStudioView(canvas, onSelect, onParticleSelect) {
           fillDiscs(cutRimPts, 1.9);
           ctx.restore();
         } else {
-          // 'surface': crisp solid depth-shaded beads with dark silhouette backing to separate overlapping parts
           ctx.save();
           const midSize = (1.52 + 0.34 * depthRatio) + (selected ? 0.42 : 0);
           const silhouetteRadius = midSize * 0.5 + 1.15;
@@ -804,7 +1750,6 @@ function createStudioView(canvas, onSelect, onParticleSelect) {
     let painted, nearest, nearestDistance = 17;
     for (const hit of hitTargets) {
       const distance = pointerDistance(target, hit);
-      // A visible mark painted over another takes priority over proximity to its center.
       if (particleParts && distance <= hit.radius) painted = hit;
       if (distance < nearestDistance || (nearest && distance === nearestDistance && hit.depth > nearest.depth)) {
         nearest = hit;
@@ -836,5 +1781,9 @@ function createStudioView(canvas, onSelect, onParticleSelect) {
     draw();
   });
   new ResizeObserver(draw).observe(canvas);
-  return { update, orient, zoomBy, setExploded, selectParticle, setParticleDisplay };
+  return {
+    update, orient, zoomBy, setExploded, selectParticle, setParticleDisplay,
+    setTheme() {}, setEffector() {}, setProjection() {}, setEllipsoid() {}, setGizmo() {}, setMatrixHighlight() {}, onCameraChange() {}, exportPNG: () => canvas.toDataURL('image/png'),
+    engine: 'canvas2d'
+  };
 }

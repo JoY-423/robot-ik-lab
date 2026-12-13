@@ -8,7 +8,15 @@ Configure a robot arm in your browser, see how its joints change the end-effecto
 
 To work offline, download and extract the repository, then open `studio.html` or `index.html` in a browser. The workbenches and screenshots use Chinese interface labels.
 
+The 3D workbench bundles [Three.js r147](vendor/three-LICENSE.txt). Enable WebGL in your browser for 3D dragging, the manipulability ellipsoid, and PNG export. Both workbenches remember your choice of dark or light theme in the browser.
+
 ## 3D Mechanism Workbench
+
+Use **Robot Presets (经典构型库)** to load the default four-axis arm, SCARA, a UR-style six-axis arm, PUMA 560, Delta, or Stewart. These teaching models use simplified dimensions and joint configurations.
+
+- Enable **3D Drag (3D 拖拽)** to move the end effector along X, Y, or Z. For serial arms, switch between a gripper, suction cup, and laser probe. Turn on **Manipulability Ellipsoid (可操作度椭球)** to compare motion capability across directions.
+- In the Delta panel, switch between **FK (正解)** and **IK (逆解)** to compare arm angles and platform coordinates. The Stewart panel shows leg travel and ball joint tilt.
+- Toggle **Perspective (透视)** and **Orthographic (正交)** projection, then use **Export PNG (导出 PNG)** to save the current view. Open **Shortcuts (快捷键)** for keyboard controls.
 
 ### Serial arm
 
@@ -55,7 +63,11 @@ Drag or use the arrow keys to rotate the view. Zoom with the mouse wheel or **�
 
 ## Inverse Kinematics Lab
 
-Drag the target on the main page and compare joint angles and playback eligibility for solutions A and B. On narrow screens, use **Compare A/B (比较 A/B)** and **Back to Target View (返回目标图)**. Three target presets are available. The calculation steps, Jacobian, and per-joint transforms update with the model, target, and selected solution. Expand **Trajectory Validation and Joint Limits (轨迹验证与关节限位)** to replay the pick-and-place examples, adjust limits, and export reports.
+Drag the target on the main page and compare joint angles and playback eligibility for solutions A and B. On narrow screens, use **Compare A/B (比较 A/B)** and **Back to Target View (返回目标图)**. Hover over a column in the full transformation matrix or Jacobian to see what it represents.
+
+Expand **Trajectory Validation, Speed Curves and Joint Limits (轨迹验证、速度曲线与关节限位)** to change playback speed, loop the motion, plot joint angles, angular velocities or accelerations, adjust limits, and export reports. **Overlay Linear Interpolation (叠加直线插补)** adds a sampled MoveL path for comparison. Playback uses joint-space interpolation. The linear path check covers only the sampled points.
+
+Use **View in 3D (在三维机构工作台查看当前构型)** to transfer link lengths, axes, and angles. On the return trip, the IK lab imports up to the first six revolute joints, skips prismatic joints, and solves again using the lab's joint limits.
 
 The planar two-joint arm enables **Auto-Select Solution (自动选解)** by default. It switches branches when the current solution exceeds a joint limit and the other branch is within limits. Click **Solution A (解 A)** or **Solution B (解 B)** to keep that elbow configuration. Click **Auto-Select Solution (自动选解)** to resume automatic switching.
 

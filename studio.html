@@ -3,16 +3,21 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#101d27">
-  <meta name="description" content="配置串联机械臂、Delta 和 Stewart 并联机构，查看三维运动、可达空间和位姿。">
+  <meta name="theme-color" content="#0d161e">
+  <meta name="description" content="配置串联机械臂、Delta 和 Stewart 并联机构，查看三维 PBR 运动、可达空间和位姿。">
   <title>RoboLab 2.0 · 三维机构工作台</title>
+  <link rel="stylesheet" href="tokens.css">
   <link rel="stylesheet" href="studio.css">
   <link rel="stylesheet" href="workbench.css">
+  <script src="lab-state.js" defer></script>
   <script src="ik-core.js" defer></script>
   <script src="studio-core.js" defer></script>
   <script src="delta-core.js" defer></script>
   <script src="stewart-core.js" defer></script>
   <script src="studio-particles.js" defer></script>
+  <script src="vendor/three.min.js" defer></script>
+  <script src="studio-models.js" defer></script>
+  <script src="studio-presets.js" defer></script>
   <script src="studio-view.js" defer></script>
   <script src="studio.js" defer></script>
 </head>
@@ -22,7 +27,8 @@
       <div class="identity"><span class="mark" aria-hidden="true"></span>RoboLab 2.0</div>
       <nav class="workbench-nav" aria-label="工作台">
         <a href="studio.html" aria-current="page">三维机构工作台</a>
-        <a href="index.html">轨迹验证台</a>
+        <a href="index.html">逆运动学实验</a>
+        <button type="button" id="themeToggle" class="theme-toggle" aria-pressed="false">出版白底</button>
       </nav>
     </header>
 
@@ -37,6 +43,12 @@
     <div class="studio-grid">
       <section class="panel config" aria-labelledby="config-title">
         <div class="panel-head"><h2 id="config-title" tabindex="-1">机构配置</h2><div class="config-actions"><a class="studio-jump" href="#result-title">查看位姿</a><button type="button" id="zero">复位</button></div></div>
+        <div class="preset-bar">
+          <label class="select-row" for="preset-select">经典构型库
+            <select id="preset-select" aria-label="经典工业机器人构型预设"></select>
+          </label>
+          <p id="preset-note" class="hint preset-note"></p>
+        </div>
         <div class="topologies" role="group" aria-label="机构类型">
           <button type="button" data-topology="serial" aria-pressed="true">串联</button>
           <button type="button" data-topology="delta" aria-pressed="false">Delta 并联</button>
@@ -52,17 +64,42 @@
         <div class="panel-head view-head">
           <h2 id="view-title">三维视图</h2>
           <div class="view-tools" role="group" aria-label="三维视图控制">
+            <select id="effector-select" class="view-select" aria-label="末端执行器">
+              <option value="gripper">平行夹爪</option>
+              <option value="suction">真空吸盘</option>
+              <option value="laser">激光测头</option>
+            </select>
+            <button type="button" id="gizmo-toggle" aria-pressed="false" title="在末端显示三维拖拽轴，拖动实时逆解 (G)">3D 拖拽</button>
+            <button type="button" id="ellipsoid-toggle" aria-pressed="false" title="显示 Yoshikawa 可操作度椭球体 (E)">可操作度椭球</button>
             <button type="button" id="particle-toggle" aria-pressed="false" aria-controls="robot-view particle-controls">粒子模式</button>
             <button type="button" id="workspace-toggle" aria-pressed="true" aria-controls="robot-view workspace-summary">可达空间</button>
+            <button type="button" id="projection-toggle" aria-pressed="false" title="切换透视与正交工程投影">透视</button>
             <button type="button" data-view="iso">轴测</button>
             <button type="button" data-view="front">正视</button>
             <button type="button" data-view="top">俯视</button>
             <button type="button" data-zoom="0.8" aria-label="缩小视图">−</button>
             <button type="button" data-zoom="1.25" aria-label="放大视图">＋</button>
             <button type="button" data-view="fit">适应</button>
+            <button type="button" id="export-png" title="导出高清透明/场景 PNG 截图">导出 PNG</button>
           </div>
         </div>
-        <canvas id="robot-view" tabindex="0" role="img" aria-describedby="workspace-summary view-help" aria-label="可交互三维机械臂及坐标系"></canvas>
+        <div class="canvas-stage">
+          <canvas id="robot-view" tabindex="0" role="img" aria-describedby="workspace-summary view-help" aria-label="可交互三维机械臂及坐标系"></canvas>
+          <div class="viewcube-hud" aria-label="三维视角立方体">
+            <div class="viewcube-scene">
+              <div id="viewcube" class="viewcube">
+                <button type="button" class="vc-face vc-front" data-view="front" title="正视图 (2)">前</button>
+                <button type="button" class="vc-face vc-back" data-view="back" title="后视图">后</button>
+                <button type="button" class="vc-face vc-right" data-view="right" title="右视图">右</button>
+                <button type="button" class="vc-face vc-left" data-view="left" title="左视图 (4)">左</button>
+                <button type="button" class="vc-face vc-top" data-view="top" title="俯视图 (3)">顶</button>
+                <button type="button" class="vc-face vc-bottom" data-view="bottom" title="仰视图">底</button>
+              </div>
+            </div>
+            <button type="button" class="vc-home" data-view="iso" title="轴测主视图 (1)">轴测</button>
+          </div>
+          <p id="ellipsoid-hud" class="ellipsoid-hud" hidden></p>
+        </div>
         <div id="particle-controls" class="inspect-bar" role="group" aria-label="粒子部件控制" hidden>
           <button type="button" id="particle-explode" aria-pressed="false" aria-controls="robot-view">拆解</button>
           <label class="particle-field">高亮部件
@@ -102,7 +139,15 @@
           <div><dt>关节原点 · mm</dt><dd id="inspection-origin"></dd></div>
           <div><dt>世界坐标轴向</dt><dd id="inspection-axis"></dd></div>
         </dl>
-        <figcaption id="view-help">点击关节查看数据。拖动或按方向键旋转，用 −／＋ 或滚轮缩放。</figcaption>
+        <div class="view-footer">
+          <figcaption id="view-help">点击关节查看数据。左键拖动旋转，右键或 Shift+拖动平移，滚轮或双指缩放。</figcaption>
+          <button type="button" id="shortcut-toggle" class="shortcut-btn" aria-expanded="false">快捷键</button>
+        </div>
+        <div id="shortcut-panel" class="shortcut-panel" hidden>
+          <span><kbd>1</kbd> 轴测</span><span><kbd>2</kbd> 正视</span><span><kbd>3</kbd> 俯视</span><span><kbd>4</kbd> 左视</span>
+          <span><kbd>5</kbd> 透视/正交</span><span><kbd>F</kbd> 适应</span><span><kbd>R</kbd> 复位</span>
+          <span><kbd>G</kbd> 3D 拖拽</span><span><kbd>E</kbd> 可操作度椭球</span><span><kbd>P</kbd> 粒子模式</span><span><kbd>W</kbd> 可达空间</span>
+        </div>
       </figure>
 
       <aside class="panel result" aria-labelledby="result-title">
@@ -139,16 +184,19 @@
         <p id="singular-note" class="hint" hidden>此姿态处的 ZYX 欧拉角不唯一，以矩阵为准。</p>
         <div id="closure" class="closure" hidden>
           <h3><span id="closure-label">闭环误差</span> <output id="closure-error"></output></h3>
+          <p id="stewart-tilt" class="hint tilt-readout" hidden></p>
           <details id="closure-details"><summary id="closure-summary">各支链接点误差</summary><div id="closure-legs"></div></details>
         </div>
         <details class="matrix">
           <summary>查看变换矩阵</summary>
           <p id="matrix-note" class="hint" hidden></p>
           <table id="matrix-table" aria-label="末端齐次变换矩阵"><tbody id="pose-matrix"></tbody></table>
+          <p id="matrix-formula-hint" class="hint matrix-formula-hint">悬停矩阵列可在三维视图中高亮对应末端基矢量或位置矢量。</p>
         </details>
-        <div class="exports" aria-label="导出">
+        <div class="exports" aria-label="导出与联动">
           <button type="button" id="export-pose">导出报告 JSON</button>
           <button type="button" id="export-workspace">工作空间 CSV</button>
+          <button type="button" id="open-in-ik" class="handoff-btn">在逆运动学中求解 →</button>
         </div>
         <p id="export-status" class="hint" role="status"></p>
       </aside>
@@ -157,8 +205,8 @@
     <details class="panel model-note">
       <summary>模型与计算口径</summary>
       <p><strong>串联</strong>逐关节相乘局部变换。R 绕本地轴转动，P 沿本地轴移动，界面用毫米和角度显示。</p>
-      <p><strong>Delta</strong>三条主动臂绕固定转轴转动，三组定长双拉杆约束下方动平台作平移。求解选择基座下方的装配构型。</p>
-      <p><strong>Stewart</strong>目标位姿决定六根伸缩支链所需长度。虚线显示超出行程时请求的位姿和支链。</p>
+      <p><strong>Delta</strong>三条主动臂绕固定转轴转动，三组定长双拉杆约束下方动平台作平移。支持正解（主动臂角度）与解析逆解（目标 XYZ）双向求解。</p>
+      <p><strong>Stewart</strong>目标位姿决定六根伸缩支链所需长度及球铰/虎克铰最大摆角。虚线显示超出行程时请求的位姿和支链。</p>
       <p><strong>闭环误差练习</strong>在固定工位上给定各支链的运动，再拟合平台。最大接点误差超过 0.05 mm 时，虚线表示拟合参考。</p>
       <p><strong>可达空间</strong>串联和 Delta 按关节行程采样，Stewart 按当前姿态和六支链行程条件采样。结果适用于几何运动学演示，碰撞和动力学在计算范围之外。</p>
     </details>
