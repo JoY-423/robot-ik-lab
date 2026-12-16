@@ -11,22 +11,36 @@ function createStudioView(canvas, onSelect, onParticleSelect) {
 }
 
 function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
-  const { add, subtract, scale, jointRange } = RobotStudio;
-  const renderer = new THREE.WebGLRenderer({
-    canvas,
-    antialias: true,
-    alpha: true,
-    preserveDrawingBuffer: true
-  });
+  const { add, subtract, scale, jointRange, jointBounds } = RobotStudio;
+  let renderer;
+  try {
+    renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: true,
+      alpha: true,
+      preserveDrawingBuffer: true
+    });
+  } catch (e) {
+    renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: false,
+      alpha: true,
+      preserveDrawingBuffer: true
+    });
+  }
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.12;
+  renderer.toneMappingExposure = 1.16;
   renderer.outputEncoding = THREE.sRGBEncoding;
 
   const threeScene = new THREE.Scene();
-  threeScene.environment = StudioModels.createSoftboxEnv(renderer);
+  try {
+    threeScene.environment = StudioModels.createSoftboxEnv(renderer);
+  } catch (envErr) {
+    console.warn('PMREM environment map skipped:', envErr);
+  }
 
   // Lighting: 3-point studio rig
   const hemiLight = new THREE.HemisphereLight(0xdff4ff, 0x162635, 0.72);
@@ -52,11 +66,23 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
   threeScene.add(rimLight);
 
   // Ground shadow receiver
-  const shadowMat = new THREE.ShadowMaterial({ opacity: 0.34 });
+  const shadowMat = new THREE.ShadowMaterial({ opacity: 0.38 });
   const groundPlane = new THREE.Mesh(new THREE.PlaneGeometry(3600, 3600), shadowMat);
   groundPlane.receiveShadow = true;
-  groundPlane.position.z = -0.2;
+  groundPlane.position.z = -0.15;
   threeScene.add(groundPlane);
+
+  const stageMat = new THREE.MeshStandardMaterial({
+    color: 0x13222e,
+    roughness: 0.84,
+    metalness: 0.14,
+    transparent: true,
+    opacity: 0.62
+  });
+  const stageDisc = new THREE.Mesh(new THREE.CircleGeometry(560, 64), stageMat);
+  stageDisc.receiveShadow = true;
+  stageDisc.position.z = -0.35;
+  threeScene.add(stageDisc);
 
   // World grid group & content groups
   const gridGroup = new THREE.Group();
@@ -66,7 +92,9 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
   const ellipsoidGroup = new THREE.Group();
   const gizmoGroup = new THREE.Group();
   const matrixHighlightGroup = new THREE.Group();
-  threeScene.add(gridGroup, workspaceGroup, modelGroup, particleGroup, ellipsoidGroup, gizmoGroup, matrixHighlightGroup);
+  const trailGroup = new THREE.Group();
+  const targetMarkerGroup = new THREE.Group();
+  threeScene.add(gridGroup, workspaceGroup, modelGroup, particleGroup, ellipsoidGroup, gizmoGroup, matrixHighlightGroup, trailGroup, targetMarkerGroup);
 
   // Cameras (Z-up)
   const perspCamera = new THREE.PerspectiveCamera(36, 1, 5, 8000);
@@ -102,6 +130,10 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
   let gizmoState = { enabled: false, center: null, onDrag: null, activeAxis: '', hoverAxis: '' };
   let matrixHighlightState = { matrix: null, mode: '' };
   let cameraChangeCb = null;
+  let trailEnabled = false;
+  let trailPoints = [];
+  const MAX_TRAIL_POINTS = 260;
+  let targetMarkerPos = null;
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
   // Sprite textures for particles
@@ -148,7 +180,7 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
     const step = extent > 700 ? 100 : 50;
     const positions = [];
     const colors = [];
-    const majorCol = new THREE.Color(isBlue ? 0x2c6c94 : light ? 0xb8c8d8 : 0x263c4d);
+    const majorCol = new THREE.Color(isBlue ? (light ? 0x7cb8e2 : 0x2c6c94) : light ? 0xb8c8d8 : 0x263c4d);
     const xCol = new THREE.Color(light ? 0xd97777 : 0x6b4752);
     const yCol = new THREE.Color(light ? 0x4ea377 : 0x3b665d);
 
@@ -245,7 +277,11 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
 
   function rebuildParticles() {
     clearGroup(particleGroup);
+    const hasParticles = Boolean(particleParts);
+    stageDisc.visible = !hasParticles;
+    groundPlane.visible = !hasParticles;
     if (!particleParts) return;
+    const light = currentTheme === 'light';
     const isolatedActive = Boolean(particleIsolated && inspected);
     const activeParts = isolatedActive ? particleParts.filter(p => p.id === inspected) : particleParts;
 
@@ -263,9 +299,9 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
       });
       const frameLoop = new THREE.BufferGeometry().setFromPoints([...corners, corners[0]]);
       particleGroup.add(new THREE.Line(frameLoop, new THREE.LineBasicMaterial({
-        color: particleStyle === 'blueprint' ? 0x5cc8ff : 0xffd48a,
+        color: particleStyle === 'blueprint' ? (light ? 0x0284c7 : 0x5cc8ff) : (light ? 0xb45309 : 0xffd48a),
         transparent: true,
-        opacity: separation > 0 ? 0.42 : 0.85
+        opacity: separation > 0 ? 0.5 : 0.88
       })));
       // Translucent cutting plane quad
       const quadGeom = new THREE.BufferGeometry();
@@ -279,9 +315,9 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
       ]);
       quadGeom.setAttribute('position', new THREE.BufferAttribute(qVerts, 3));
       particleGroup.add(new THREE.Mesh(quadGeom, new THREE.MeshBasicMaterial({
-        color: particleStyle === 'blueprint' ? 0x38bdf8 : 0xe9b76a,
+        color: particleStyle === 'blueprint' ? (light ? 0x0284c7 : 0x38bdf8) : (light ? 0xd97706 : 0xe9b76a),
         transparent: true,
-        opacity: separation > 0 ? 0.05 : 0.1,
+        opacity: separation > 0 ? (light ? 0.07 : 0.05) : (light ? 0.13 : 0.1),
         side: THREE.DoubleSide,
         depthWrite: false
       })));
@@ -300,11 +336,11 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
           new THREE.Vector3(...add(part.center, shift))
         ]);
         const guide = new THREE.Line(gLine, new THREE.LineDashedMaterial({
-          color: selected ? 0xffd782 : 0x6ea6c4,
+          color: selected ? (light ? 0xb45309 : 0xffd782) : (light ? 0x33658a : 0x6ea6c4),
           dashSize: 4,
           gapSize: 4,
           transparent: true,
-          opacity: 0.45
+          opacity: light ? 0.65 : 0.45
         }));
         guide.computeLineDistances();
         particleGroup.add(guide);
@@ -312,8 +348,15 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
 
       const positions = [];
       const colors = [];
-      const baseColor = new THREE.Color(selected ? '#ffe6a3' : part.color);
-      const cutColor = new THREE.Color('#ffe08a');
+      const isNebula = particleStyle === 'nebula';
+      const isBlue = particleStyle === 'blueprint';
+      const baseColor = new THREE.Color(selected ? (light ? '#c2410c' : '#ffe6a3') : part.color);
+      if (light && !selected) {
+        if (isBlue) baseColor.setHex(0x0369a1);
+        else if (isNebula) baseColor.offsetHSL(0.02, 0.24, -0.32);
+        else baseColor.offsetHSL(0, 0.14, -0.22);
+      }
+      const cutColor = new THREE.Color(light ? '#b45309' : '#ffe08a');
 
       for (let i = 0; i < part.points.length; i++) {
         const pt = part.points[i];
@@ -329,14 +372,13 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
         const pg = new THREE.BufferGeometry();
         pg.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
         pg.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-        const isNebula = particleStyle === 'nebula';
-        const isBlue = particleStyle === 'blueprint';
         const styleId = isNebula ? 2 : isBlue ? 1 : 0;
         const pMat = new THREE.ShaderMaterial({
           uniforms: {
-            uSize: { value: isNebula ? (selected ? 12.0 : 9.2) : isBlue ? (selected ? 5.8 : 4.2) : (selected ? 7.8 : 6.0) },
-            uOpacity: { value: faded ? 0.14 : (isNebula ? 0.72 : isBlue ? 0.80 : 0.96) },
+            uSize: { value: isNebula ? (selected ? 12.0 : 9.4) : isBlue ? (selected ? 6.0 : 4.5) : (selected ? 7.8 : 6.2) },
+            uOpacity: { value: faded ? (light ? 0.18 : 0.14) : (isNebula ? (light ? 0.88 : 0.72) : isBlue ? (light ? 0.90 : 0.80) : 0.96) },
             uStyle: { value: styleId },
+            uLight: { value: light ? 1 : 0 },
             uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2) }
           },
           vertexShader: `
@@ -354,6 +396,7 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
           fragmentShader: `
             uniform float uOpacity;
             uniform int uStyle;
+            uniform int uLight;
             varying vec3 vColor;
             void main() {
               vec2 uv = gl_PointCoord * 2.0 - 1.0;
@@ -363,18 +406,23 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
               vec3 col = vColor;
               float alpha = uOpacity;
               if (uStyle == 2) {
-                float glow = exp(-r2 * 2.8);
-                col = mix(vColor, vec3(1.0), glow * 0.42);
-                alpha *= glow;
+                float glow = exp(-r2 * 2.6);
+                if (uLight == 1) {
+                  col = mix(vColor * 1.15, vColor * 0.42, glow * 0.65);
+                  alpha *= clamp(glow * 1.15, 0.0, 1.0);
+                } else {
+                  col = mix(vColor, vec3(1.0), glow * 0.42);
+                  alpha *= glow;
+                }
               } else if (uStyle == 1) {
                 float ring = smoothstep(0.45, 0.72, r) * (1.0 - smoothstep(0.84, 1.0, r));
                 float core = 1.0 - smoothstep(0.0, 0.48, r);
-                alpha *= max(ring * 0.95, core * 0.55);
+                alpha *= max(ring * 0.95, core * (uLight == 1 ? 0.72 : 0.55));
               } else {
                 vec3 n = vec3(uv.x, -uv.y, sqrt(max(0.0, 1.0 - r2)));
                 float diff = clamp(dot(n, normalize(vec3(0.42, 0.52, 0.75))), 0.25, 1.0);
                 float spec = pow(clamp(dot(n, normalize(vec3(0.28, 0.35, 0.88))), 0.0, 1.0), 14.0);
-                col = vColor * (0.48 + 0.62 * diff) + vec3(0.22) * spec;
+                col = vColor * (0.48 + 0.62 * diff) + vec3(uLight == 1 ? 0.16 : 0.22) * spec;
                 alpha *= 1.0 - smoothstep(0.82, 1.0, r);
               }
               gl_FragColor = vec4(col, alpha);
@@ -382,8 +430,8 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
           `,
           vertexColors: true,
           transparent: true,
-          blending: isNebula ? THREE.AdditiveBlending : THREE.NormalBlending,
-          depthWrite: !isNebula && !faded
+          blending: (isNebula && !light) ? THREE.AdditiveBlending : THREE.NormalBlending,
+          depthWrite: (!isNebula || light) && !faded
         });
         const ptsMesh = new THREE.Points(pg, pMat);
         ptsMesh.userData.pickKey = part.id;
@@ -403,9 +451,9 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
           const wg = new THREE.BufferGeometry();
           wg.setAttribute('position', new THREE.Float32BufferAttribute(wirePos, 3));
           const wLines = new THREE.LineSegments(wg, new THREE.LineBasicMaterial({
-            color: selected ? 0xffe8ad : 0x5cd6ff,
+            color: selected ? (light ? 0xc2410c : 0xffe8ad) : (light ? 0x0369a1 : 0x5cd6ff),
             transparent: true,
-            opacity: faded ? 0.14 : 0.78
+            opacity: faded ? 0.18 : (light ? 0.88 : 0.78)
           }));
           wLines.userData.pickKey = part.id;
           partObj.add(wLines);
@@ -423,9 +471,9 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
           const sg = new THREE.BufferGeometry();
           sg.setAttribute('position', new THREE.Float32BufferAttribute(secPos, 3));
           const sLines = new THREE.LineSegments(sg, new THREE.LineBasicMaterial({
-            color: selected ? 0xfff0ba : 0xffd578,
+            color: selected ? (light ? 0x9a3412 : 0xfff0ba) : (light ? 0xb45309 : 0xffd578),
             transparent: true,
-            opacity: faded ? 0.3 : 1
+            opacity: faded ? 0.32 : 1
           }));
           sLines.userData.pickKey = part.id;
           partObj.add(sLines);
@@ -445,9 +493,9 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
             const capGeo = new THREE.BufferGeometry();
             capGeo.setAttribute('position', new THREE.Float32BufferAttribute(capVerts, 3));
             const capMesh = new THREE.Mesh(capGeo, new THREE.MeshBasicMaterial({
-              color: selected ? 0xffe49e : 0xf4b961,
+              color: selected ? (light ? 0xc2410c : 0xffe49e) : (light ? 0xd97706 : 0xf4b961),
               transparent: true,
-              opacity: faded ? 0.06 : 0.24,
+              opacity: faded ? 0.08 : (light ? 0.30 : 0.24),
               side: THREE.DoubleSide,
               depthWrite: false
             }));
@@ -537,8 +585,12 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
       for (const { segments } of sceneData.chains) {
         for (const segment of segments) {
           if (segment.type !== 'P') continue;
-          const travel = jointRange(segment) + (sceneData.platform ? 0 : 18);
-          for (const side of [-1, 1]) points.push(add(segment.origin, scale(segment.axis, side * travel)));
+          const [segLo, segHi] = jointBounds(segment);
+          const pad = sceneData.platform ? 0 : 18;
+          points.push(
+            add(segment.origin, scale(segment.axis, segLo - pad)),
+            add(segment.origin, scale(segment.axis, segHi + pad))
+          );
         }
       }
       if (sceneData.platform) points.push(...sceneData.platform.outline);
@@ -659,14 +711,19 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
   function setTheme(theme) {
     currentTheme = theme === 'light' ? 'light' : 'dark';
     mats = StudioModels.createMaterials(currentTheme);
-    shadowMat.opacity = currentTheme === 'light' ? 0.18 : 0.36;
+    shadowMat.opacity = currentTheme === 'light' ? 0.20 : 0.38;
+    stageMat.color.setHex(currentTheme === 'light' ? 0xe5edf5 : 0x13222e);
+    stageMat.opacity = currentTheme === 'light' ? 0.55 : 0.62;
     hemiLight.intensity = currentTheme === 'light' ? 0.95 : 0.72;
     rebuildGrid();
     rebuildModels();
+    rebuildParticles();
     rebuildWorkspace();
     rebuildEllipsoid();
     rebuildGizmo();
     rebuildMatrixHighlight();
+    rebuildTrail();
+    rebuildTargetMarker();
     renderFrame();
   }
 
@@ -723,6 +780,87 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
   function onCameraChange(cb) {
     cameraChangeCb = typeof cb === 'function' ? cb : null;
     if (cameraChangeCb) cameraChangeCb({ yaw: cameraState.yaw, pitch: cameraState.pitch });
+  }
+
+  function rebuildTrail() {
+    clearGroup(trailGroup);
+    if (!trailEnabled || trailPoints.length < 2 || particleParts) return;
+    const n = trailPoints.length;
+    const positions = new Float32Array(n * 3);
+    const colors = new Float32Array(n * 3);
+    const cStart = new THREE.Color(currentTheme === 'light' ? 0x0284c7 : 0x38bdf8);
+    const cEnd = new THREE.Color(currentTheme === 'light' ? 0xd97706 : 0x78e5d1);
+    const tmp = new THREE.Color();
+    for (let i = 0; i < n; i++) {
+      const p = trailPoints[i];
+      positions[i * 3] = p[0];
+      positions[i * 3 + 1] = p[1];
+      positions[i * 3 + 2] = p[2];
+      tmp.copy(cStart).lerp(cEnd, i / Math.max(1, n - 1));
+      colors[i * 3] = tmp.r;
+      colors[i * 3 + 1] = tmp.g;
+      colors[i * 3 + 2] = tmp.b;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    const mat = new THREE.LineBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: currentTheme === 'light' ? 0.92 : 0.88
+    });
+    trailGroup.add(new THREE.Line(geo, mat));
+  }
+
+  function setTrailEnabled(enabled) {
+    trailEnabled = Boolean(enabled);
+    if (!trailEnabled) clearGroup(trailGroup);
+    else rebuildTrail();
+    renderFrame();
+  }
+
+  function pushTrailPoint(pos) {
+    if (!trailEnabled || !pos) return;
+    const last = trailPoints[trailPoints.length - 1];
+    if (last && Math.hypot(pos[0] - last[0], pos[1] - last[1], pos[2] - last[2]) < 1.8) return;
+    trailPoints.push([pos[0], pos[1], pos[2]]);
+    if (trailPoints.length > MAX_TRAIL_POINTS) trailPoints.shift();
+    rebuildTrail();
+  }
+
+  function clearTrail() {
+    trailPoints = [];
+    clearGroup(trailGroup);
+    renderFrame();
+  }
+
+  function rebuildTargetMarker() {
+    clearGroup(targetMarkerGroup);
+    if (!targetMarkerPos || particleParts) return;
+    const g = new THREE.Group();
+    g.position.set(targetMarkerPos[0], targetMarkerPos[1], targetMarkerPos[2]);
+    const sphere = new THREE.Mesh(
+      new THREE.SphereGeometry(5.5, 18, 14),
+      new THREE.MeshStandardMaterial({
+        color: 0xf87171,
+        emissive: 0xef4444,
+        emissiveIntensity: 0.45,
+        roughness: 0.25,
+        metalness: 0.5
+      })
+    );
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(8.5, 10.5, 32),
+      new THREE.MeshBasicMaterial({ color: 0xfca5a5, side: THREE.DoubleSide, transparent: true, opacity: 0.85 })
+    );
+    g.add(sphere, ring);
+    targetMarkerGroup.add(g);
+  }
+
+  function setTargetMarker(pos) {
+    targetMarkerPos = pos ? [pos[0], pos[1], pos[2]] : null;
+    rebuildTargetMarker();
+    renderFrame();
   }
 
   function exportPNG() {
@@ -941,6 +1079,10 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
     setGizmo,
     setMatrixHighlight,
     onCameraChange,
+    setTrailEnabled,
+    pushTrailPoint,
+    clearTrail,
+    setTargetMarker,
     exportPNG,
     engine: 'webgl'
   };
@@ -1141,7 +1283,7 @@ function createCanvasStudioView(canvas, onSelect, onParticleSelect) {
     if (particleParts) ctx.globalAlpha = 1;
     ctx.font='600 11px system-ui, sans-serif';
     const gridLabel=`XY 网格 · ${step} mm`;
-    label(gridLabel,[width-ctx.measureText(gridLabel).width-14,21]);
+    label(gridLabel,[width-ctx.measureText(gridLabel).width-14,height-14]);
 
     if (particleParts) {
       drawParticles();
@@ -1783,7 +1925,7 @@ function createCanvasStudioView(canvas, onSelect, onParticleSelect) {
   new ResizeObserver(draw).observe(canvas);
   return {
     update, orient, zoomBy, setExploded, selectParticle, setParticleDisplay,
-    setTheme() {}, setEffector() {}, setProjection() {}, setEllipsoid() {}, setGizmo() {}, setMatrixHighlight() {}, onCameraChange() {}, exportPNG: () => canvas.toDataURL('image/png'),
+    setTheme() {}, setEffector() {}, setProjection() {}, setEllipsoid() {}, setGizmo() {}, setMatrixHighlight() {}, onCameraChange() {}, setTrailEnabled() {}, pushTrailPoint() {}, clearTrail() {}, setTargetMarker() {}, exportPNG: () => canvas.toDataURL('image/png'),
     engine: 'canvas2d'
   };
 }

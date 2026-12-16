@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0d161e">
+  <meta name="theme-color" content="#080c12">
   <meta name="description" content="配置串联机械臂、Delta 和 Stewart 并联机构，查看三维 PBR 运动、可达空间和位姿。">
   <title>RoboLab 2.0 · 三维机构工作台</title>
   <link rel="stylesheet" href="tokens.css">
@@ -17,6 +17,7 @@
   <script src="studio-particles.js" defer></script>
   <script src="vendor/three.min.js" defer></script>
   <script src="studio-models.js" defer></script>
+  <script src="urdf-core.js" defer></script>
   <script src="studio-presets.js" defer></script>
   <script src="studio-view.js" defer></script>
   <script src="studio.js" defer></script>
@@ -24,25 +25,36 @@
 <body>
   <main class="shell">
     <header class="masthead workbench-header">
-      <div class="identity"><span class="mark" aria-hidden="true"></span>RoboLab 2.0</div>
+      <div class="workbench-brand-wrap">
+        <div class="identity"><span class="mark" aria-hidden="true"></span>RoboLab 2.0</div>
+        <div class="workbench-subtitle">
+          <h1 class="topbar-title">三维机构工作台</h1>
+          <span class="workbench-version">PBR STUDIO</span>
+        </div>
+      </div>
       <nav class="workbench-nav" aria-label="工作台">
-        <a href="studio.html" aria-current="page">三维机构工作台</a>
-        <a href="index.html">逆运动学实验</a>
+        <div class="workbench-nav-group">
+          <a href="studio.html" aria-current="page">三维机构工作台</a>
+          <a href="index.html">逆运动学实验</a>
+        </div>
         <button type="button" id="themeToggle" class="theme-toggle" aria-pressed="false">出版白底</button>
       </nav>
     </header>
 
-    <div class="intro">
-      <h1>三维机构工作台</h1>
-      <nav class="studio-jump studio-jump-list" aria-label="页面内导航">
-        <a href="#config-title">调节机构</a>
-        <a href="#result-title">查看位姿</a>
-      </nav>
-    </div>
+    <nav class="studio-jump studio-jump-list" aria-label="页面内导航">
+      <a href="#config-title">调节机构</a>
+      <a href="#result-title">查看位姿</a>
+    </nav>
 
     <div class="studio-grid">
       <section class="panel config" aria-labelledby="config-title">
-        <div class="panel-head"><h2 id="config-title" tabindex="-1">机构配置</h2><div class="config-actions"><a class="studio-jump" href="#result-title">查看位姿</a><button type="button" id="zero">复位</button></div></div>
+        <div class="panel-head">
+          <h2 id="config-title" tabindex="-1">机构配置</h2>
+          <div class="config-actions">
+            <a class="studio-jump" href="#result-title">查看位姿</a>
+            <button type="button" id="zero" class="ghost-btn">复位</button>
+          </div>
+        </div>
         <div class="preset-bar">
           <label class="select-row" for="preset-select">经典构型库
             <select id="preset-select" aria-label="经典工业机器人构型预设"></select>
@@ -50,9 +62,9 @@
           <p id="preset-note" class="hint preset-note"></p>
         </div>
         <div class="topologies" role="group" aria-label="机构类型">
-          <button type="button" data-topology="serial" aria-pressed="true">串联</button>
+          <button type="button" data-topology="serial" aria-pressed="true">串联机械臂</button>
           <button type="button" data-topology="delta" aria-pressed="false">Delta 并联</button>
-          <button type="button" data-topology="stewart" aria-pressed="false">Stewart 并联</button>
+          <button type="button" data-topology="stewart" aria-pressed="false">Stewart 六足</button>
           <button type="button" data-topology="parallel" aria-pressed="false">闭环误差练习</button>
         </div>
         <div id="configuration"></div>
@@ -62,28 +74,47 @@
 
       <figure class="panel viewport" aria-labelledby="view-title">
         <div class="panel-head view-head">
-          <h2 id="view-title">三维视图</h2>
+          <h2 id="view-title" class="sr-only">三维视图</h2>
           <div class="view-tools" role="group" aria-label="三维视图控制">
-            <select id="effector-select" class="view-select" aria-label="末端执行器">
-              <option value="gripper">平行夹爪</option>
-              <option value="suction">真空吸盘</option>
-              <option value="laser">激光测头</option>
-            </select>
-            <button type="button" id="gizmo-toggle" aria-pressed="false" title="在末端显示三维拖拽轴，拖动实时逆解 (G)">3D 拖拽</button>
-            <button type="button" id="ellipsoid-toggle" aria-pressed="false" title="显示 Yoshikawa 可操作度椭球体 (E)">可操作度椭球</button>
-            <button type="button" id="particle-toggle" aria-pressed="false" aria-controls="robot-view particle-controls">粒子模式</button>
-            <button type="button" id="workspace-toggle" aria-pressed="true" aria-controls="robot-view workspace-summary">可达空间</button>
-            <button type="button" id="projection-toggle" aria-pressed="false" title="切换透视与正交工程投影">透视</button>
-            <button type="button" data-view="iso">轴测</button>
-            <button type="button" data-view="front">正视</button>
-            <button type="button" data-view="top">俯视</button>
-            <button type="button" data-zoom="0.8" aria-label="缩小视图">−</button>
-            <button type="button" data-zoom="1.25" aria-label="放大视图">＋</button>
-            <button type="button" data-view="fit">适应</button>
-            <button type="button" id="export-png" title="导出高清透明/场景 PNG 截图">导出 PNG</button>
+            <div class="tool-group">
+              <select id="effector-select" class="view-select" aria-label="末端执行器">
+                <option value="gripper">平行夹爪</option>
+                <option value="suction">真空吸盘</option>
+                <option value="laser">激光测头</option>
+              </select>
+              <select id="ik-solver-select" class="view-select" aria-label="逆解算法" title="3D 拖拽与自动演示使用的逆解求解器">
+                <option value="dls">DLS 阻尼</option>
+                <option value="ccd">CCD 坐标下降</option>
+                <option value="qp">QP 限位投影</option>
+              </select>
+            </div>
+            <div class="tool-group">
+              <button type="button" id="gizmo-toggle" aria-pressed="false" title="在末端显示三维拖拽轴，拖动实时逆解 (G)">3D 拖拽</button>
+              <button type="button" id="demo-motion-toggle" aria-pressed="false" title="启动 3D 空间 8 字形自动追踪演示 (D)">自动演示</button>
+              <button type="button" id="trail-toggle" aria-pressed="false" title="显示末端 3D 轨迹尾迹 (T)">轨迹</button>
+              <button type="button" id="trail-clear" hidden title="清除当前轨迹尾迹">清轨迹</button>
+              <button type="button" id="ellipsoid-toggle" aria-pressed="false" title="显示 Yoshikawa 可操作度椭球体 (E)">可操作度</button>
+              <button type="button" id="particle-toggle" aria-pressed="false" aria-controls="robot-view particle-controls">粒子剖切</button>
+              <button type="button" id="workspace-toggle" aria-pressed="true" aria-controls="robot-view workspace-summary">可达空间</button>
+            </div>
+            <div class="tool-group tool-group-cam">
+              <button type="button" id="projection-toggle" aria-pressed="false" title="切换透视与正交工程投影">透视</button>
+              <button type="button" data-view="iso">轴测</button>
+              <button type="button" data-view="front">正视</button>
+              <button type="button" data-view="top">俯视</button>
+              <button type="button" data-zoom="0.8" aria-label="缩小视图">−</button>
+              <button type="button" data-zoom="1.25" aria-label="放大视图">＋</button>
+              <button type="button" data-view="fit">适应</button>
+              <button type="button" id="export-png" title="导出高清透明/场景 PNG 截图">PNG</button>
+            </div>
           </div>
         </div>
         <div class="canvas-stage">
+          <div id="telemetry-hud" class="telemetry-hud" aria-live="off">
+            <span id="hud-mode-badge" class="hud-badge">FK 正解</span>
+            <span id="hud-engine-badge" class="hud-engine"></span>
+            <span id="hud-solver-text" class="hud-metric"></span>
+          </div>
           <canvas id="robot-view" tabindex="0" role="img" aria-describedby="workspace-summary view-help" aria-label="可交互三维机械臂及坐标系"></canvas>
           <div class="viewcube-hud" aria-label="三维视角立方体">
             <div class="viewcube-scene">
@@ -140,24 +171,24 @@
           <div><dt>世界坐标轴向</dt><dd id="inspection-axis"></dd></div>
         </dl>
         <div class="view-footer">
-          <figcaption id="view-help">点击关节查看数据。左键拖动旋转，右键或 Shift+拖动平移，滚轮或双指缩放。</figcaption>
+          <figcaption id="view-help">点击关节查看数据 · 左键旋转 · 右键/Shift 平移 · 滚轮缩放</figcaption>
           <button type="button" id="shortcut-toggle" class="shortcut-btn" aria-expanded="false">快捷键</button>
         </div>
         <div id="shortcut-panel" class="shortcut-panel" hidden>
           <span><kbd>1</kbd> 轴测</span><span><kbd>2</kbd> 正视</span><span><kbd>3</kbd> 俯视</span><span><kbd>4</kbd> 左视</span>
           <span><kbd>5</kbd> 透视/正交</span><span><kbd>F</kbd> 适应</span><span><kbd>R</kbd> 复位</span>
-          <span><kbd>G</kbd> 3D 拖拽</span><span><kbd>E</kbd> 可操作度椭球</span><span><kbd>P</kbd> 粒子模式</span><span><kbd>W</kbd> 可达空间</span>
+          <span><kbd>G</kbd> 3D 拖拽</span><span><kbd>E</kbd> 可操作度椭球</span><span><kbd>P</kbd> 粒子模式</span><span><kbd>W</kbd> 可达空间</span><span><kbd>T</kbd> 轨迹尾迹</span><span><kbd>D</kbd> 自动演示</span>
         </div>
       </figure>
 
       <aside class="panel result" aria-labelledby="result-title">
         <div class="panel-head"><h2 id="result-title" tabindex="-1">末端位姿</h2><span id="model-name"></span></div>
-        <div class="pose-frame">基座坐标系</div>
+        <div class="pose-frame">基座坐标系 · Base Frame</div>
         <div id="pose-status" class="pose-status" role="status"></div>
-        <div class="coordinates" aria-label="末端位置">
-          <div><span>X <small>mm</small></span><strong id="position-x">—</strong></div>
-          <div><span>Y <small>mm</small></span><strong id="position-y">—</strong></div>
-          <div><span>Z <small>mm</small></span><strong id="position-z">—</strong></div>
+        <div class="coordinates axis-coords" aria-label="末端位置">
+          <div class="axis-x"><span>X <small>mm</small></span><strong id="position-x">—</strong></div>
+          <div class="axis-y"><span>Y <small>mm</small></span><strong id="position-y">—</strong></div>
+          <div class="axis-z"><span>Z <small>mm</small></span><strong id="position-z">—</strong></div>
         </div>
         <section class="position-compare" aria-label="比较两次位置">
           <div class="compare-actions">
@@ -188,14 +219,17 @@
           <details id="closure-details"><summary id="closure-summary">各支链接点误差</summary><div id="closure-legs"></div></details>
         </div>
         <details class="matrix">
-          <summary>查看变换矩阵</summary>
+          <summary>查看 4×4 齐次变换矩阵</summary>
           <p id="matrix-note" class="hint" hidden></p>
           <table id="matrix-table" aria-label="末端齐次变换矩阵"><tbody id="pose-matrix"></tbody></table>
           <p id="matrix-formula-hint" class="hint matrix-formula-hint">悬停矩阵列可在三维视图中高亮对应末端基矢量或位置矢量。</p>
         </details>
         <div class="exports" aria-label="导出与联动">
-          <button type="button" id="export-pose">导出报告 JSON</button>
-          <button type="button" id="export-workspace">工作空间 CSV</button>
+          <button type="button" id="export-pose">导出 JSON</button>
+          <button type="button" id="export-workspace">空间 CSV</button>
+          <button type="button" id="import-urdf" title="导入 URDF 串联关节链、主运动轴与限位（按局部 +X 连杆模型提取）">导入 URDF</button>
+          <button type="button" id="export-urdf" title="导出当前串联机械臂为 ROS URDF 文件">导出 URDF</button>
+          <input type="file" id="urdf-file-input" accept=".urdf,.xml" hidden>
           <button type="button" id="open-in-ik" class="handoff-btn">在逆运动学中求解 →</button>
         </div>
         <p id="export-status" class="hint" role="status"></p>

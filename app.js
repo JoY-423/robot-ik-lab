@@ -146,18 +146,22 @@
     return `<div class="matrixscroll"><table class="matrixtable" aria-label="数值矩阵"><tbody>${matrix.map((row, r) => `<tr>${row.map((x, j) => `<td data-row="${r}" data-col="${j}" class="${highlightLast && j === row.length - 1 ? 'lastcol' : ''}">${fmt(x, 3)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
   }
 
+  let baseMatrixCheck = '', baseJacobianNote = '';
+
   function renderMatrices(answer) {
     const fk = answer.fk;
     const unreachable = answer.kind === 'unreachable';
     $('finalMatrixTitle').textContent = `总变换 T₀${state.count}`;
     $('totalMatrix').innerHTML = matrixTable(fk.matrix);
     const matrixPose = unreachable ? '起点参考姿态的末端位置为' : answer.kind === 'approximate' ? '数值迭代所得参考姿态的末端位置为' : '末位移列给出';
-    $('matrixCheck').textContent = `${matrixPose} p = (${fk.position.map(v => fmt(v)).join(', ')}) mm。左上 3 × 3 为末端方向。`;
+    baseMatrixCheck = `${matrixPose} p = (${fk.position.map(v => fmt(v)).join(', ')}) mm。左上 3 × 3 为末端方向。`;
+    $('matrixCheck').textContent = baseMatrixCheck;
     $('jacobianSize').textContent = `${answer.jacobian.length} × ${state.count} · mm/rad`;
     $('jacobianMatrix').innerHTML = matrixTable(answer.jacobian, false);
-    $('jacobianNote').textContent = unreachable ? '这里显示起点参考姿态处的 J。'
+    baseJacobianNote = unreachable ? '这里显示起点参考姿态处的 J。'
       : answer.method === 'analytic' ? '这里显示当前关节姿态处的 J。平面二轴角度由余弦定理直接求得。'
       : 'J 的第 i 列 = 关节轴方向 × (末端位置 − 关节位置)，取平面 XY 或空间 XYZ 分量。';
+    $('jacobianNote').textContent = baseJacobianNote;
     const open = new Set([...$('matrixSteps').querySelectorAll('details[open]')].map(e => Number(e.dataset.step)));
     $('matrixSteps').innerHTML = fk.locals.map((a, i) => `<details class="card" data-step="${i}" ${open.has(i) || (!open.size && i === 0) ? 'open' : ''}><summary><strong>第 ${i + 1} 轴 · ${state.mode === 'planar' ? 'Z' : state.axes[i]} 轴</strong><span>q${i + 1} = ${fmt(answer.q[i] * deg)}°　L${i + 1} = ${state.lengths[i]} mm</span></summary><div class="pair"><div><h4>A${i + 1} = R${state.mode === 'planar' ? 'Z' : state.axes[i]}(q${i + 1}) · Tₓ(L${i + 1})</h4>${matrixTable(a)}</div><div><h4>T₀${i + 1} = ${i === 0 ? 'I' : 'T₀' + i} · A${i + 1}</h4>${matrixTable(fk.cumulative[i])}</div></div></details>`).join('');
   }
@@ -330,17 +334,112 @@
     const actual = project(frame.fk.position), target = project(state.target);
     const atTarget = Math.hypot(...frame.fk.position.map((value, i) => value - state.target[i])) <= 0.25;
     if (answer.kind === 'approximate') svg += line(actual, target, 'scene-ghost');
-    svg += circle(pts[0], 21, 'scene-base') + circle(pts[0], 15, 'scene-base-rim');
+    const isLightTheme = document.documentElement.dataset.theme === 'light';
+    const defs = `<defs>
+      <filter id="armShadow" x="-20%" y="-20%" width="140%" height="140%">
+        <feDropShadow dx="0" dy="4" stdDeviation="3.5" flood-color="${isLightTheme ? '#18324a' : '#02060c'}" flood-opacity="${isLightTheme ? '0.22' : '0.58'}"/>
+      </filter>
+      <linearGradient id="linkPearl" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="${isLightTheme ? '#ffffff' : '#f1f6fb'}"/>
+        <stop offset="48%" stop-color="${isLightTheme ? '#dce6f0' : '#cddbe7'}"/>
+        <stop offset="100%" stop-color="${isLightTheme ? '#a9bccd' : '#859db2'}"/>
+      </linearGradient>
+      <linearGradient id="linkTitanium" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="${isLightTheme ? '#8fa4b8' : '#587188'}"/>
+        <stop offset="50%" stop-color="${isLightTheme ? '#677e94' : '#3a4f63'}"/>
+        <stop offset="100%" stop-color="${isLightTheme ? '#455a6e' : '#223242'}"/>
+      </linearGradient>
+      <linearGradient id="linkBlocked" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#ff9b85"/>
+        <stop offset="55%" stop-color="#e55a42"/>
+        <stop offset="100%" stop-color="#9e2d1d"/>
+      </linearGradient>
+      <radialGradient id="jointHousing" cx="35%" cy="30%" r="70%">
+        <stop offset="0%" stop-color="${isLightTheme ? '#6e8396' : '#4a6073'}"/>
+        <stop offset="65%" stop-color="${isLightTheme ? '#36495a' : '#223241'}"/>
+        <stop offset="100%" stop-color="#121c26"/>
+      </radialGradient>
+      <radialGradient id="baseFlange" cx="40%" cy="35%" r="68%">
+        <stop offset="0%" stop-color="${isLightTheme ? '#607588' : '#3d5264'}"/>
+        <stop offset="70%" stop-color="${isLightTheme ? '#354859' : '#1e2e3d'}"/>
+        <stop offset="100%" stop-color="#111a24"/>
+      </radialGradient>
+    </defs>`;
+    svg = defs + svg;
+
+    // Bolted industrial base pedestal
+    const [bx, by] = pts[0];
+    let armGroup = `<g filter="url(#armShadow)">`;
+    armGroup += `<rect x="${fmt(bx - 26, 1)}" y="${fmt(by - 26, 1)}" width="52" height="52" rx="10" fill="url(#baseFlange)" stroke="${isLightTheme ? '#2c4154' : '#547088'}" stroke-width="1.5"/>`;
+    armGroup += `<circle cx="${fmt(bx, 1)}" cy="${fmt(by, 1)}" r="21" fill="none" stroke="${isLightTheme ? '#9bb0c2' : '#3e596e'}" stroke-width="1.4" stroke-dasharray="4 3"/>`;
+    for (const [dx, dy] of [[-18, -18], [18, -18], [18, 18], [-18, 18]]) {
+      armGroup += `<circle cx="${fmt(bx + dx, 1)}" cy="${fmt(by + dy, 1)}" r="2.8" fill="#d8e6f2" stroke="#182532" stroke-width="0.9"/>`;
+    }
+
     const violations = new Set((plan.violations ?? []).map(joint => joint.index));
+    const accentColors = ['#28b5a8', '#3b8ef3', '#e8823c', '#8f7cf5', '#42b8e0', '#e36b88'];
+
+    // Sculpted progressive tapered industrial links
     for (let i = 0; i < state.count; i++) {
-      const tone = violations.has(i) ? 'blocked' : i % 2 ? 'alt' : '';
-      svg += line(pts[i], pts[i + 1], 'scene-link-shadow');
-      svg += line(pts[i], pts[i + 1], `scene-link ${tone}`);
-      svg += line(pts[i], pts[i + 1], 'scene-link-edge');
+      const [x1, y1] = pts[i], [x2, y2] = pts[i + 1];
+      const dx = x2 - x1, dy = y2 - y1;
+      const len = Math.hypot(dx, dy);
+      if (len < 1) continue;
+      const angDeg = Math.atan2(dy, dx) * 180 / Math.PI;
+      const wStart = Math.max(6.4, 11.8 - i * 1.15);
+      const wEnd = Math.max(4.8, wStart - 1.9);
+      const fillUrl = violations.has(i) ? 'url(#linkBlocked)' : (i % 2 === 0 ? 'url(#linkPearl)' : 'url(#linkTitanium)');
+      const strokeCol = violations.has(i) ? '#ffb4a2' : (i % 2 === 0 ? (isLightTheme ? '#5f778d' : '#8ea7bc') : (isLightTheme ? '#2c4052' : '#7492ab'));
+
+      // Draw link in local coordinates along +X from (0,0) to (len,0)
+      const pathD = `M 0 ${-wStart} L ${fmt(len, 1)} ${-wEnd} A ${wEnd} ${wEnd} 0 0 1 ${fmt(len, 1)} ${wEnd} L 0 ${wStart} A ${wStart} ${wStart} 0 0 1 0 ${-wStart} Z`;
+      armGroup += `<g transform="translate(${fmt(x1, 1)},${fmt(y1, 1)}) rotate(${fmt(angDeg, 2)})">`;
+      armGroup += `<path d="${pathD}" fill="${fillUrl}" stroke="${strokeCol}" stroke-width="1.15"/>`;
+      // Upper specular highlight bevel
+      armGroup += `<line x1="6" y1="${fmt(-wStart * 0.56, 1)}" x2="${fmt(Math.max(8, len - 6), 1)}" y2="${fmt(-wEnd * 0.56, 1)}" stroke="rgba(255,255,255,${i % 2 === 0 ? '0.68' : '0.32'})" stroke-width="1.6" stroke-linecap="round"/>`;
+      // Machined recessed weight-relief slot on longer links
+      if (len > 38) {
+        const slotPad = Math.max(15, wStart + 5);
+        const slotW = Math.max(8, len - slotPad * 2);
+        const slotH = Math.max(2.6, (wStart + wEnd) * 0.22);
+        armGroup += `<rect x="${fmt(slotPad, 1)}" y="${fmt(-slotH / 2, 1)}" width="${fmt(slotW, 1)}" height="${fmt(slotH, 1)}" rx="${fmt(slotH / 2, 1)}" fill="${i % 2 === 0 ? 'rgba(26,45,62,0.22)' : 'rgba(10,18,28,0.45)'}" stroke="rgba(255,255,255,0.16)" stroke-width="0.7"/>`;
+        // Midpoint cable clamp collar
+        const mx = len * 0.5;
+        const mw = (wStart + wEnd) * 0.52;
+        armGroup += `<rect x="${fmt(mx - 3.2, 1)}" y="${fmt(-mw, 1)}" width="6.4" height="${fmt(mw * 2, 1)}" rx="1.6" fill="#1c2a38" stroke="#6d89a0" stroke-width="0.8"/>`;
+      }
+      armGroup += `</g>`;
     }
+
+    // Oriented 2-finger mechanical gripper at end-effector
+    const lastStart = pts[state.count - 1], lastEnd = pts[state.count];
+    const tipAng = Math.atan2(lastEnd[1] - lastStart[1], lastEnd[0] - lastStart[0]) * 180 / Math.PI;
+    armGroup += `<g transform="translate(${fmt(lastEnd[0], 1)},${fmt(lastEnd[1], 1)}) rotate(${fmt(tipAng, 2)})">
+      <rect x="-2" y="-7.5" width="7.5" height="15" rx="2" fill="#2c3f52" stroke="#8aa6bc" stroke-width="1"/>
+      <rect x="5" y="-9.5" width="4.5" height="19" rx="1.2" fill="#9fb5c7" stroke="#223344" stroke-width="0.8"/>
+      <path d="M 9.5 -7.5 L 18.5 -7.5 L 21 -4.8 L 19 -3.2 L 9.5 -3.6 Z" fill="#dbe6f0" stroke="#314658" stroke-width="0.9"/>
+      <path d="M 9.5 7.5 L 18.5 7.5 L 21 4.8 L 19 3.2 L 9.5 3.6 Z" fill="#dbe6f0" stroke="#314658" stroke-width="0.9"/>
+      <rect x="13.5" y="-4.3" width="5.5" height="1.5" rx="0.5" fill="#161d24"/>
+      <rect x="13.5" y="2.8" width="5.5" height="1.5" rx="0.5" fill="#161d24"/>
+    </g>`;
+
+    // Detailed harmonic-drive joint hubs with 6 radial micro-bolts & anodized ring
     for (let i = 0; i < state.count; i++) {
-      svg += circle(pts[i], i === 0 ? 10 : 8, 'scene-joint') + circle(pts[i], 3, 'scene-joint-pin');
+      const [jx, jy] = pts[i];
+      const jr = Math.max(7.8, 13.4 - i * 1.1);
+      const accent = violations.has(i) ? '#ff6f59' : accentColors[i % accentColors.length];
+      armGroup += `<circle cx="${fmt(jx, 1)}" cy="${fmt(jy, 1)}" r="${fmt(jr, 1)}" fill="url(#jointHousing)" stroke="${accent}" stroke-width="2.1"/>`;
+      armGroup += `<circle cx="${fmt(jx, 1)}" cy="${fmt(jy, 1)}" r="${fmt(jr * 0.68, 1)}" fill="none" stroke="rgba(220,238,250,0.35)" stroke-width="0.9"/>`;
+      if (jr >= 9.5) {
+        for (let b = 0; b < 6; b++) {
+          const ba = b * Math.PI / 3;
+          armGroup += `<circle cx="${fmt(jx + Math.cos(ba) * jr * 0.66, 1)}" cy="${fmt(jy + Math.sin(ba) * jr * 0.66, 1)}" r="1.15" fill="#dcebf6"/>`;
+        }
+      }
+      armGroup += `<circle cx="${fmt(jx, 1)}" cy="${fmt(jy, 1)}" r="${fmt(jr * 0.28, 1)}" fill="${accent}" stroke="#0e1720" stroke-width="0.8"/>`;
     }
+    armGroup += `</g>`;
+    svg += armGroup;
 
     let reference = 0;
     for (let i = 0; i < state.count; i++) {
@@ -648,7 +747,8 @@
       mode: state.mode,
       lengths: state.lengths.slice(0, state.count),
       axes: state.mode === 'planar' ? Array(state.count).fill('Z') : state.axes.slice(0, state.count),
-      anglesDeg: answer.q.map(q => q * deg)
+      anglesDeg: answer.q.map(q => q * deg),
+      limits: state.limits.slice(0, state.count)
     };
     LabState.saveSharedArm(payload);
     window.location.href = LabState.buildHandoffUrl('studio.html', payload);
@@ -758,43 +858,12 @@
     if (moved) renderScene(answer, plan, progress);
   });
 
-  if (typeof LabState !== 'undefined') {
-    LabState.initThemeToggle($('themeToggle'), () => renderMotionChart());
-    const incoming = LabState.readHashPayload();
-    if (Array.isArray(incoming?.lengths) && incoming.lengths.length && incoming.lengths.every(Number.isFinite)
-        && Array.isArray(incoming.axes) && Array.isArray(incoming.anglesDeg) && incoming.anglesDeg.every(Number.isFinite)) {
-      const count = Math.min(6, incoming.lengths.length);
-      state.count = count;
-      state.mode = incoming.mode === 'planar' && (incoming.axes ?? []).every(a => a === 'Z') ? 'planar' : 'spatial';
-      incoming.lengths.slice(0, count).forEach((len, i) => { state.lengths[i] = Math.max(20, Math.min(250, len)); });
-      incoming.axes.slice(0, count).forEach((ax, i) => { if (['X', 'Y', 'Z'].includes(ax)) state.axes[i] = ax; });
-      const q = incoming.anglesDeg.slice(0, count).map(radians);
-      while (q.length < count) q.push(0);
-      const fk = IK.forward(model(), q);
-      state.target = fk.position.slice();
-      if (state.mode === 'planar' && count === 2) state.branch = q[1] > 0 ? 'b' : 'a';
-      if (state.mode === 'planar') state.target[2] = 0;
-      $('axisCount').value = state.count;
-      $('viewTitle').textContent = state.mode === 'planar' ? '平面机械臂' : '空间机械臂 · 斜视投影';
-      $('dragHint').textContent = state.mode === 'planar' ? '拖动图中的目标点，可调整 X、Y。' : '拖动图形可调整 X、Y；Z 由右侧输入框控制。';
-      buildJointControls();
-      buildTargetControls();
-      buildLimitControls();
-      render();
-    } else {
-      selectScenario('normal');
-    }
-  } else {
-    selectScenario('normal');
-  }
-
-  let defaultMatrixCheck = '', defaultJacobianNote = '';
+  // Phase 4: Interactive Matrix & Jacobian Column-to-Formula Highlighting
   const totalMatrixWrap = $('totalMatrix');
   const jacobianMatrixWrap = $('jacobianMatrix');
   totalMatrixWrap?.addEventListener('pointerover', event => {
     const td = event.target.closest('td[data-col]');
     if (!td) return;
-    if (!defaultMatrixCheck) defaultMatrixCheck = $('matrixCheck').textContent;
     const col = td.dataset.col;
     totalMatrixWrap.querySelectorAll('td').forEach(el => {
       el.classList.toggle('is-col-hot', el.dataset.col === col && Number(el.dataset.row) < 3);
@@ -809,13 +878,12 @@
   });
   totalMatrixWrap?.addEventListener('pointerleave', () => {
     totalMatrixWrap.querySelectorAll('td.is-col-hot').forEach(el => el.classList.remove('is-col-hot'));
-    if (defaultMatrixCheck) { $('matrixCheck').textContent = defaultMatrixCheck; defaultMatrixCheck = ''; }
+    if (baseMatrixCheck) $('matrixCheck').textContent = baseMatrixCheck;
   });
 
   jacobianMatrixWrap?.addEventListener('pointerover', event => {
     const td = event.target.closest('td[data-col]');
     if (!td) return;
-    if (!defaultJacobianNote) defaultJacobianNote = $('jacobianNote').textContent;
     const col = td.dataset.col;
     jacobianMatrixWrap.querySelectorAll('td').forEach(el => {
       el.classList.toggle('is-col-hot', el.dataset.col === col);
@@ -825,8 +893,58 @@
   });
   jacobianMatrixWrap?.addEventListener('pointerleave', () => {
     jacobianMatrixWrap.querySelectorAll('td.is-col-hot').forEach(el => el.classList.remove('is-col-hot'));
-    if (defaultJacobianNote) { $('jacobianNote').textContent = defaultJacobianNote; defaultJacobianNote = ''; }
+    if (baseJacobianNote) $('jacobianNote').textContent = baseJacobianNote;
   });
 
+  if (typeof LabState !== 'undefined') {
+    LabState.initThemeToggle($('themeToggle'), () => {
+      if (answer && plan) renderScene(answer, plan, progress);
+      renderMotionChart();
+    });
+    const incoming = LabState.readHashPayload();
+    if (incoming) {
+      const count = Math.min(6, incoming.lengths.length);
+      state.count = count;
+      state.mode = incoming.mode === 'planar' && incoming.axes.every(a => a === 'Z') ? 'planar' : 'spatial';
+      incoming.lengths.slice(0, count).forEach((len, i) => { state.lengths[i] = Math.max(20, Math.min(250, len)); });
+      incoming.axes.slice(0, count).forEach((ax, i) => { state.axes[i] = ax; });
+      if (Array.isArray(incoming.limits)) {
+        incoming.limits.slice(0, count).forEach((pair, i) => {
+          if (Array.isArray(pair) && pair.length === 2 && pair.every(Number.isFinite)) {
+            const lo = Math.max(-180, Math.min(180, Number(pair[0])));
+            const hi = Math.max(-180, Math.min(180, Number(pair[1])));
+            state.limits[i] = [Math.min(lo, hi), Math.max(lo, hi)];
+          }
+        });
+      }
+      const q = incoming.anglesDeg.slice(0, count).map(radians);
+      for (let i = 0; i < count; i++) {
+        const [loDeg, hiDeg] = state.limits[i];
+        state.start[i] = Math.max(radians(loDeg), Math.min(radians(hiDeg), state.start[i]));
+      }
+      const fk = IK.forward(model(), q);
+      state.target = fk.position.slice();
+      if (state.mode === 'planar' && count === 2) state.branch = q[1] > 0 ? 'b' : 'a';
+      if (state.mode === 'planar') state.target[2] = 0;
+      $('axisCount').value = state.count;
+      $('viewTitle').textContent = state.mode === 'planar' ? '平面机械臂' : '空间机械臂 · 斜视投影';
+      $('dragHint').textContent = state.mode === 'planar' ? '拖动图中的目标点，可调整 X、Y。' : '拖动图形可调整 X、Y；Z 由右侧输入框控制。';
+      buildJointControls();
+      if (incoming.droppedPrismatic > 0) {
+        $('jointHint').textContent = `已从三维工作台导入 ${count} 个 R 旋转关节（已跳过 ${incoming.droppedPrismatic} 个 P 移动副；本页仅求解 1–6 轴纯旋转串联臂）。`;
+      } else if (incoming.truncatedRotary > 0) {
+        $('jointHint').textContent = `已从三维工作台导入前 ${count} 个 R 旋转关节。`;
+      }
+      buildTargetControls();
+      buildLimitControls();
+      dragReference = q;
+      render();
+      dragReference = undefined;
+    } else {
+      selectScenario('normal');
+    }
+  } else {
+    selectScenario('normal');
+  }
   window.ikLab = { state, render };
 })();

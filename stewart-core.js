@@ -83,10 +83,14 @@ const StewartRobot = (() => {
       const baseTiltDeg = Math.acos(Math.max(-1, Math.min(1, dir[2]))) * degrees;
       const topDot = dir[0] * platformNormal[0] + dir[1] * platformNormal[1] + dir[2] * platformNormal[2];
       const topTiltDeg = Math.acos(Math.max(-1, Math.min(1, topDot))) * degrees;
+      const jointTiltDeg = Math.max(baseTiltDeg, topTiltDeg);
       return {
         base, mount, length,
         withinStroke: withinStroke(length, geom.stroke),
-        maxJointTiltDeg: Math.max(baseTiltDeg, topTiltDeg)
+        baseTiltDeg,
+        topTiltDeg,
+        jointTiltDeg,
+        maxJointTiltDeg: jointTiltDeg
       };
     });
     const platformAboveBase = legs.every(leg => leg.mount[2] > 0);

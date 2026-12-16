@@ -72,9 +72,23 @@ test('StewartRobot reports finite joint tilt angles and supports custom stroke c
 });
 
 test('LabState encodes and decodes handoff URLs cleanly', () => {
-  const payload = { mode: 'spatial', lengths: [160, 110, 90], axes: ['Z', 'Y', 'Y'], anglesDeg: [30, -25, 40] };
+  const payload = {
+    mode: 'spatial', lengths: [160.25, 110, 90], axes: ['Z', 'Y', 'Y'],
+    anglesDeg: [30.1234567, -25, 40], limits: [[-105, 100], [-40, 60], [-60, 90]]
+  };
   const url = LabState.buildHandoffUrl('studio.html', payload);
   assert.ok(url.startsWith('studio.html#arm='));
   const decoded = LabState.readHashPayload(url.slice('studio.html'.length));
   assert.deepEqual(decoded, payload);
+});
+
+test('LabState ignores incomplete or malformed arm links before either workbench loads them', () => {
+  const arm = { lengths: [160, 110], axes: ['Z', 'Z'], anglesDeg: [25, -50] };
+  for (const invalid of [
+    { axes: undefined }, { axes: ['Z', 'W'] }, { anglesDeg: [25] },
+    { lengths: [160, null] }, { anglesDeg: ['25', -50] }, { lengths: [], axes: [], anglesDeg: [] }
+  ]) {
+    const url = LabState.buildHandoffUrl('index.html', { ...arm, ...invalid });
+    assert.equal(LabState.readHashPayload(url), null);
+  }
 });

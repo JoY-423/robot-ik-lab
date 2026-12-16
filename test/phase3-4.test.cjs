@@ -1,7 +1,10 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const path = require('node:path');
 const vm = require('node:vm');
+
+const ROOT = path.join(__dirname, '..');
 
 const RobotStudio = require('../studio-core.js');
 const DeltaRobot = require('../delta-core.js');
@@ -25,7 +28,7 @@ function loadThreeContext() {
   ctx.globalThis = ctx;
   vm.createContext(ctx);
   for (const file of ['ik-core.js', 'studio-core.js', 'vendor/three.min.js', 'studio-models.js']) {
-    vm.runInContext(fs.readFileSync(file, 'utf8'), ctx, { filename: file });
+    vm.runInContext(fs.readFileSync(path.join(ROOT, file), 'utf8'), ctx, { filename: file });
   }
   return vm.runInContext('({ THREE, StudioModels, RobotStudio })', ctx);
 }

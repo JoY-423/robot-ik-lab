@@ -3,6 +3,12 @@ const RobotStudio = (() => {
   const radians = Math.PI / 180;
   const closureTolerance = 0.05;
   const jointRange = joint => joint.type === 'R' ? 180 : 100;
+  const jointBounds = joint => {
+    const def = jointRange(joint);
+    const min = Number.isFinite(joint.min) ? joint.min : -def;
+    const max = Number.isFinite(joint.max) ? joint.max : def;
+    return [Math.min(min, max), Math.max(min, max)];
+  };
   const axisVectors = { X: [1, 0, 0], Y: [0, 1, 0], Z: [0, 0, 1] };
   const add = (a, b) => a.map((x, i) => x + b[i]);
   const subtract = (a, b) => a.map((x, i) => x - b[i]);
@@ -33,7 +39,8 @@ const RobotStudio = (() => {
         : translation(scale(axisVectors[joint.axis], joint.value));
       const moved = mul(transform, movement);
       transform = mul(moved, translation(branchOffset ?? [joint.length, 0, 0]));
-      segments.push({ origin, actuator: position(moved), end: position(transform), axis, type: joint.type });
+      const [min, max] = jointBounds(joint);
+      segments.push({ origin, actuator: position(moved), end: position(transform), axis, type: joint.type, min, max });
     }
     return { matrix: transform, segments };
   }
@@ -195,13 +202,18 @@ const RobotStudio = (() => {
     const tips = Array.from({ length: count + 1 }, (_, sample) => {
       const configuration = joints.map((joint, index) => {
         const unit = joints.length === 1 ? sample / count : halton(sample, bases[index]);
-        return { ...joint, value: (2 * unit - 1) * jointRange(joint) };
+        const [lo, hi] = jointBounds(joint);
+        return { ...joint, value: lo + unit * (hi - lo) };
       });
       return position(forward(configuration).matrix);
     });
     if (joints.length > 1) {
-      for (const fraction of [0, 1]) {
-        tips.push(position(forward(joints.map(joint => ({ ...joint, value: fraction * jointRange(joint) }))).matrix));
+      for (const valueAt of [
+        joint => { const [lo, hi] = jointBounds(joint); return Math.max(lo, Math.min(hi, 0)); },
+        joint => jointBounds(joint)[0],
+        joint => jointBounds(joint)[1]
+      ]) {
+        tips.push(position(forward(joints.map(joint => ({ ...joint, value: valueAt(joint) }))).matrix));
       }
     }
     // Repeated positions are common when a joint rotates about the link itself.
@@ -314,74 +326,193 @@ const RobotStudio = (() => {
 
   function solveSerialIK(model, target, options = {}) {
     if (!model || model.topology !== 'serial' || !model.wrist?.length) return null;
-    const maxIter = options.maxIter ?? 28;
+    const tStart = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    const method = ['dls', 'ccd', 'qp'].includes(options.method) ? options.method : 'dls';
+    const maxIter = options.maxIter ?? (method === 'ccd' ? 32 : 28);
     const tol = options.tolerance ?? 0.35;
     const joints = model.wrist.map(j => ({ ...j }));
+    const clampJoint = (j, val) => {
+      const [lo, hi] = jointBounds(j);
+      return Math.max(lo, Math.min(hi, val));
+    };
+
     let arm = forward(joints);
     let pos = position(arm.matrix);
     let errVec = subtract(target, pos);
     let err = norm(errVec);
+    let iterations = 0;
 
-    for (let iter = 0; iter < maxIter && err > tol; iter++) {
-      // Raw Jacobian columns in mm per degree (R) or mm per mm (P)
-      const cols = arm.segments.map((seg, i) => {
-        if (joints[i].type === 'P') return seg.axis;
-        return scale(cross(seg.axis, subtract(pos, seg.origin)), radians);
-      });
-      // Build J * J^T + lambda^2 * I
-      const jjt = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
-      for (let i = 0; i < cols.length; i++) {
-        const w = joints[i].type === 'P' ? 0.45 : 1.0;
-        const c = cols[i];
-        for (let r = 0; r < 3; r++) {
-          for (let k = 0; k < 3; k++) jjt[r][k] += w * c[r] * c[k];
+    if (method === 'ccd') {
+      // Cyclic Coordinate Descent (inspired by RoboWebGL), tip-to-base sweep
+      for (let iter = 0; iter < maxIter && err > tol; iter++) {
+        iterations = iter + 1;
+        let moved = false;
+        for (let i = joints.length - 1; i >= 0; i--) {
+          const seg = arm.segments[i];
+          const axis = seg.axis;
+          const joint = joints[i];
+          if (joint.type === 'P') {
+            const delta = dot(subtract(target, pos), axis);
+            const nextVal = clampJoint(joint, joint.value + Math.max(-22, Math.min(22, delta)));
+            if (Math.abs(nextVal - joint.value) > 1e-4) {
+              joint.value = nextVal;
+              arm = forward(joints);
+              pos = position(arm.matrix);
+              moved = true;
+            }
+          } else {
+            const toEnd = subtract(pos, seg.origin);
+            const toTarget = subtract(target, seg.origin);
+            // Project both vectors onto the plane perpendicular to the rotation axis
+            const projEnd = subtract(toEnd, scale(axis, dot(toEnd, axis)));
+            const projTgt = subtract(toTarget, scale(axis, dot(toTarget, axis)));
+            const nE = norm(projEnd), nT = norm(projTgt);
+            if (nE > 1e-4 && nT > 1e-4) {
+              const uE = scale(projEnd, 1 / nE);
+              const uT = scale(projTgt, 1 / nT);
+              const cosA = Math.max(-1, Math.min(1, dot(uE, uT)));
+              const sinA = dot(axis, cross(uE, uT));
+              const dDeg = Math.atan2(sinA, cosA) / radians;
+              const step = Math.max(-28, Math.min(28, dDeg * 0.85));
+              const nextVal = clampJoint(joint, joint.value + step);
+              if (Math.abs(nextVal - joint.value) > 1e-4) {
+                joint.value = nextVal;
+                arm = forward(joints);
+                pos = position(arm.matrix);
+                moved = true;
+              }
+            }
+          }
         }
+        errVec = subtract(target, pos);
+        err = norm(errVec);
+        if (!moved) break;
       }
-      const trace = jjt[0][0] + jjt[1][1] + jjt[2][2];
-      const lambda2 = Math.max(0.25, Math.min(25, trace * 0.04 + err * 0.02));
-      jjt[0][0] += lambda2;
-      jjt[1][1] += lambda2;
-      jjt[2][2] += lambda2;
-      const y = solve3x3(jjt, errVec);
-
-      const dq = cols.map((c, i) => {
-        const w = joints[i].type === 'P' ? 0.45 : 1.0;
-        const step = w * dot(c, y);
-        const cap = joints[i].type === 'P' ? 18 : 22;
-        return Math.max(-cap, Math.min(cap, step));
-      });
-
-      let improved = false;
-      for (const alpha of [1, 0.5, 0.25]) {
-        const trial = joints.map((j, i) => {
-          const lim = jointRange(j);
-          return { ...j, value: Math.max(-lim, Math.min(lim, j.value + alpha * dq[i])) };
+    } else if (method === 'qp') {
+      // Projected Box-Constrained QP-DLS (inspired by Pinocchio + CVXPY/OSQP formulation)
+      // Solves min_dq 0.5 ||J*dq - e||^2 + 0.5 * lambda^2 ||dq||^2  s.t. lo <= q + dq <= hi
+      for (let iter = 0; iter < maxIter && err > tol; iter++) {
+        iterations = iter + 1;
+        const cols = arm.segments.map((seg, i) => {
+          if (joints[i].type === 'P') return seg.axis;
+          return scale(cross(seg.axis, subtract(pos, seg.origin)), radians);
         });
-        const tArm = forward(trial);
-        const tPos = position(tArm.matrix);
-        const tErrVec = subtract(target, tPos);
-        const tErr = norm(tErrVec);
-        if (tErr < err - 1e-4) {
-          for (let i = 0; i < joints.length; i++) joints[i].value = trial[i].value;
-          arm = tArm;
-          pos = tPos;
-          errVec = tErrVec;
-          err = tErr;
-          improved = true;
-          break;
+        const n = joints.length;
+        // Build Hessian H = J^T J + lambda^2 I and gradient g = -J^T e
+        const H = Array.from({ length: n }, () => Array(n).fill(0));
+        const g = Array(n).fill(0);
+        let maxDiag = 1;
+        for (let i = 0; i < n; i++) {
+          g[i] = -dot(cols[i], errVec);
+          for (let j = 0; j < n; j++) {
+            H[i][j] = dot(cols[i], cols[j]);
+          }
+          maxDiag = Math.max(maxDiag, H[i][i]);
         }
+        const damp = Math.max(0.35, maxDiag * 0.035);
+        for (let i = 0; i < n; i++) H[i][i] += damp;
+
+        // Projected Gauss-Seidel / coordinate QP solver over box bounds [lo - q, hi - q]
+        const dq = Array(n).fill(0);
+        const lb = joints.map(j => {
+          const [lo] = jointBounds(j);
+          return Math.max(j.type === 'P' ? -20 : -24, lo - j.value);
+        });
+        const ub = joints.map(j => {
+          const [, hi] = jointBounds(j);
+          return Math.min(j.type === 'P' ? 20 : 24, hi - j.value);
+        });
+
+        for (let sweep = 0; sweep < 14; sweep++) {
+          for (let i = 0; i < n; i++) {
+            let r = -g[i];
+            for (let j = 0; j < n; j++) if (j !== i) r -= H[i][j] * dq[j];
+            dq[i] = Math.max(lb[i], Math.min(ub[i], r / H[i][i]));
+          }
+        }
+
+        let improved = false;
+        for (const alpha of [1, 0.5, 0.25]) {
+          const trial = joints.map((j, i) => ({ ...j, value: clampJoint(j, j.value + alpha * dq[i]) }));
+          const tArm = forward(trial);
+          const tPos = position(tArm.matrix);
+          const tErrVec = subtract(target, tPos);
+          const tErr = norm(tErrVec);
+          if (tErr < err - 1e-4) {
+            for (let i = 0; i < n; i++) joints[i].value = trial[i].value;
+            arm = tArm;
+            pos = tPos;
+            errVec = tErrVec;
+            err = tErr;
+            improved = true;
+            break;
+          }
+        }
+        if (!improved) break;
       }
-      if (!improved) break;
+    } else {
+      // Adaptive Damped Least Squares (DLS)
+      for (let iter = 0; iter < maxIter && err > tol; iter++) {
+        iterations = iter + 1;
+        const cols = arm.segments.map((seg, i) => {
+          if (joints[i].type === 'P') return seg.axis;
+          return scale(cross(seg.axis, subtract(pos, seg.origin)), radians);
+        });
+        const jjt = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+        for (let i = 0; i < cols.length; i++) {
+          const w = joints[i].type === 'P' ? 0.45 : 1.0;
+          const c = cols[i];
+          for (let r = 0; r < 3; r++) {
+            for (let k = 0; k < 3; k++) jjt[r][k] += w * c[r] * c[k];
+          }
+        }
+        const trace = jjt[0][0] + jjt[1][1] + jjt[2][2];
+        const lambda2 = Math.max(0.25, Math.min(25, trace * 0.04 + err * 0.02));
+        jjt[0][0] += lambda2;
+        jjt[1][1] += lambda2;
+        jjt[2][2] += lambda2;
+        const y = solve3x3(jjt, errVec);
+
+        const dq = cols.map((c, i) => {
+          const w = joints[i].type === 'P' ? 0.45 : 1.0;
+          const step = w * dot(c, y);
+          const cap = joints[i].type === 'P' ? 18 : 22;
+          return Math.max(-cap, Math.min(cap, step));
+        });
+
+        let improved = false;
+        for (const alpha of [1, 0.5, 0.25]) {
+          const trial = joints.map((j, i) => ({ ...j, value: clampJoint(j, j.value + alpha * dq[i]) }));
+          const tArm = forward(trial);
+          const tPos = position(tArm.matrix);
+          const tErrVec = subtract(target, tPos);
+          const tErr = norm(tErrVec);
+          if (tErr < err - 1e-4) {
+            for (let i = 0; i < joints.length; i++) joints[i].value = trial[i].value;
+            arm = tArm;
+            pos = tPos;
+            errVec = tErrVec;
+            err = tErr;
+            improved = true;
+            break;
+          }
+        }
+        if (!improved) break;
+      }
     }
 
+    const tEnd = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
     return {
       values: joints.map(j => Number(j.value.toFixed(2))),
       position: pos,
       error: err,
-      converged: err <= tol
+      converged: err <= tol,
+      iterations,
+      solveMs: Math.max(0.01, Number((tEnd - tStart).toFixed(2))),
+      method
     };
   }
 
-  return { evaluate, pose, workspace, jointRange, closureTolerance, alignRigid, forward, point, position, add, subtract, scale, dot, manipulabilityEllipsoid, solveSerialIK };
+  return { evaluate, pose, workspace, jointRange, jointBounds, closureTolerance, alignRigid, forward, point, position, add, subtract, scale, dot, manipulabilityEllipsoid, solveSerialIK };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = RobotStudio;

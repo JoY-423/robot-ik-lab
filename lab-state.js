@@ -40,7 +40,13 @@ const LabState = (() => {
   function readHashPayload(hashString) {
     const raw = hashString ?? (typeof location !== 'undefined' ? location.hash : '');
     const match = raw.match(/#(?:.*&)?arm=([A-Za-z0-9_-]+)/);
-    return match ? decodePayload(match[1]) : null;
+    const arm = match ? decodePayload(match[1]) : null;
+    if (!Array.isArray(arm?.lengths) || !arm.lengths.length || !arm.lengths.every(Number.isFinite)
+        || !Array.isArray(arm.axes) || arm.axes.length !== arm.lengths.length
+        || !arm.axes.every(axis => ['X', 'Y', 'Z'].includes(axis))
+        || !Array.isArray(arm.anglesDeg) || arm.anglesDeg.length !== arm.lengths.length
+        || !arm.anglesDeg.every(Number.isFinite)) return null;
+    return arm;
   }
 
   function saveSharedArm(payload) {
