@@ -5,11 +5,34 @@ const Motion = (() => {
   const degreesToRadians = Math.PI / 180;
   const epsilon = 1e-8;
 
+  function quinticWeights(progress) {
+    const t = Math.max(0, Math.min(1, progress));
+    const t2 = t * t;
+    const t3 = t2 * t;
+    const s = t3 * (10 + t * (-15 + t * 6));
+    const sd = 30 * t2 * (1 - 2 * t + t2);
+    const sdd = 60 * t * (1 - 3 * t + 2 * t2);
+    return { t, s, sd, sdd };
+  }
+
   function frameAt(model, start, end, progress) {
-    const time = Math.max(0, Math.min(1, progress));
-    const weight = time * time * time * (10 + time * (-15 + time * 6));
-    const q = start.map((angle, index) => angle + (end[index] - angle) * weight);
+    const { s } = quinticWeights(progress);
+    const q = start.map((angle, index) => angle + (end[index] - angle) * s);
     return { q, fk: kinematics.forward(model, q) };
+  }
+
+  function kinematicsProfile(start, end, durationSeconds = 2.4, count = sampleCount) {
+    const T = Math.max(0.1, durationSeconds);
+    const samples = [];
+    for (let index = 0; index < count; index++) {
+      const progress = index / (count - 1);
+      const { s, sd, sdd } = quinticWeights(progress);
+      const qDeg = start.map((a, i) => (a + (end[i] - a) * s) * radiansToDegrees);
+      const qdDeg = start.map((a, i) => ((end[i] - a) * sd / T) * radiansToDegrees);
+      const qddDeg = start.map((a, i) => ((end[i] - a) * sdd / (T * T)) * radiansToDegrees);
+      samples.push({ progress, time: progress * T, qDeg, qdDeg, qddDeg });
+    }
+    return samples;
   }
 
   function checkLimits(solution, start, limits) {
@@ -47,15 +70,71 @@ const Motion = (() => {
     return { ...assessment, points, distance };
   }
 
+  function evaluateCartesian(model, start, target, branch, limits, steps = 41) {
+    const startPos = kinematics.forward(model, start).position;
+    const points = [];
+    const jointPath = [];
+    let reference = start.slice();
+    let blockedAt = -1;
+    for (let i = 0; i < steps; i++) {
+      const { s } = quinticWeights(i / (steps - 1));
+      const p = startPos.map((v, axis) => v + ((target[axis] ?? 0) - v) * s);
+      const sol = kinematics.solve(model, p, branch, { start, limits, reference });
+      const check = checkLimits(sol, reference, limits);
+      if (sol.kind !== 'solved' || check.kind !== 'ready') {
+        blockedAt = i;
+        break;
+      }
+      reference = sol.q.slice();
+      points.push(sol.fk.position);
+      jointPath.push(sol.q.slice());
+    }
+    const distance = points.slice(1).reduce((total, pt, idx) =>
+      total + Math.hypot(...pt.map((v, axis) => v - points[idx][axis])), 0);
+    return {
+      kind: blockedAt === -1 ? 'ready' : 'blocked',
+      blockedAt,
+      points,
+      jointPath,
+      distance
+    };
+  }
+
   function planarWorkspacePredicate(model, limits) {
     const bounds = limits.map(pair => pair.map(value => value * degreesToRadians));
     return (x, y) => ['a', 'b'].some(branch =>
       kinematics.analyticalTwoLink(model, [x, y], branch, bounds).withinLimits);
   }
 
+  function planarRadialRange(model, limits) {
+    const [first, second] = model.lengths;
+    if (model.count === 1) return [first, first];
+    const [min, max] = limits[1];
+    const closest = Math.max(min, Math.min(0, max));
+    const farthest = Math.max(Math.abs(min), Math.abs(max));
+    const radius = degrees => {
+      const elbow = degrees * degreesToRadians;
+      return Math.hypot(first + second * Math.cos(elbow), second * Math.sin(elbow));
+    };
+    return [radius(farthest), radius(closest)];
+  }
+
+  function splitArc(radius, sweep, pointAt) {
+    const parts = Math.ceil(Math.abs(sweep) / Math.PI);
+    return Array.from({ length: parts }, (_, i) => ({
+      end: pointAt((i + 1) / parts), radius, sweep: sweep / parts
+    }));
+  }
+
   function planarWorkspaceContours(model, limits) {
     const [first, second] = model.lengths;
-    const [[baseMin, baseMax], [elbowMin, elbowMax]] = limits.map(pair => pair.map(degree => degree * degreesToRadians));
+    const [[baseMin, baseMax], elbowLimits] = limits.map(pair => pair.map(degree => degree * degreesToRadians));
+    if (model.count === 1) {
+      const point = angle => [first * Math.cos(angle), first * Math.sin(angle)];
+      const sweep = baseMax - baseMin;
+      return [{ start: point(baseMin), arcs: splitArc(first, sweep, t => point(baseMin + t * sweep)), closed: false }];
+    }
+    const [elbowMin, elbowMax] = elbowLimits;
     const point = ([base, elbow]) => [
       first * Math.cos(base) + second * Math.cos(base + elbow),
       first * Math.sin(base) + second * Math.sin(base + elbow)
@@ -71,14 +150,8 @@ const Motion = (() => {
         const radius = baseSweep
           ? Math.hypot(first + second * Math.cos(elbow), second * Math.sin(elbow))
           : second;
-        // Equal links fully folded into the base give a single point for every base angle.
         if (radius < epsilon || sweep === 0) continue;
-        // SVG cannot describe a full circle with one endpoint arc.
-        const parts = Math.ceil(Math.abs(sweep) / Math.PI);
-        for (let part = 1; part <= parts; part++) {
-          const end = point([base + baseSweep * part / parts, elbow + elbowSweep * part / parts]);
-          arcs.push({ end, radius, sweep: sweep / parts });
-        }
+        arcs.push(...splitArc(radius, sweep, t => point([base + baseSweep * t, elbow + elbowSweep * t])));
       }
       return { start: point(corners[0]), arcs, closed };
     }
@@ -87,8 +160,6 @@ const Motion = (() => {
       return [contour([[baseMin, elbowMin], [baseMax, elbowMax]], false)];
     }
 
-    // The endpoint radius is monotone on each side of zero. Reverse the negative
-    // elbow branch so both images wind in the same direction where they overlap.
     const branches = [[elbowMin, Math.min(0, elbowMax)], [Math.max(0, elbowMin), elbowMax]];
     return branches.filter(([min, max]) => min < max).map(([min, max]) => {
       const corners = [[baseMin, min], [baseMax, min], [baseMax, max], [baseMin, max], [baseMin, min]];
@@ -118,7 +189,6 @@ const Motion = (() => {
     add(bounds.map(([min, max]) => Math.max(min, Math.min(max, 0))));
     if (degreesOfFreedom === 0) return [...points.values()];
 
-    // Sample joint space before applying FK so the projection cannot fill unreachable holes.
     const bases = [2, 3, 5, 7, 11, 13];
     const samples = degreesOfFreedom === 1 ? 180 : 1500;
     for (let sample = 0; sample <= samples; sample++) {
@@ -133,6 +203,9 @@ const Motion = (() => {
     return [...points.values()];
   }
 
-  return { evaluate, checkLimits, frameAt, planarWorkspaceContours, planarWorkspacePredicate, workspace };
+  return {
+    evaluate, evaluateCartesian, checkLimits, frameAt, kinematicsProfile,
+    planarRadialRange, planarWorkspaceContours, planarWorkspacePredicate, workspace
+  };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = Motion;

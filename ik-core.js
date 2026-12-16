@@ -6,13 +6,14 @@ const IK = (() => {
   const axisUnit = axis => axis==='X'?[1,0,0]:axis==='Y'?[0,1,0]:[0,0,1];
   const cross = (a,b) => [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
   const rotateVector = (t,v) => [0,1,2].map(i=>t[i][0]*v[0]+t[i][1]*v[1]+t[i][2]*v[2]);
+
   function rotation(axis,q){
     const c=Math.cos(q),s=Math.sin(q);
     if(axis==='X')return [[1,0,0,0],[0,c,-s,0],[0,s,c,0],[0,0,0,1]];
     if(axis==='Y')return [[c,0,s,0],[0,1,0,0],[-s,0,c,0],[0,0,0,1]];
     return [[c,-s,0,0],[s,c,0,0],[0,0,1,0],[0,0,0,1]];
   }
-  function localTransform(axis,q,length){const tx=I();tx[0][3]=length;return mul(rotation(axis,q),tx)}
+  function localTransform(axis,q,length){const tx=I();tx[0][3]=length;return mul(rotation(axis,q),tx);}
   function forward(model,q){
     let t=I();const origins=[],axes=[],points=[[0,0,0]],locals=[],cumulative=[];
     for(let i=0;i<model.count;i++){
@@ -30,6 +31,48 @@ const IK = (() => {
       return cross(fk.axes[i],d)[r];
     }));
   }
+  function symmetricEigenvalues(matrix){
+    const n=matrix.length;
+    const a=matrix.map(row=>row.slice());
+    for(let iter=0;iter<24;iter++){
+      let p=0,q=1,maxOff=0;
+      for(let i=0;i<n;i++){
+        for(let j=i+1;j<n;j++){
+          const v=Math.abs(a[i][j]);
+          if(v>maxOff){maxOff=v;p=i;q=j;}
+        }
+      }
+      if(maxOff<1e-10)break;
+      const angle=0.5*Math.atan2(2*a[p][q],a[q][q]-a[p][p]);
+      const c=Math.cos(angle),s=Math.sin(angle);
+      const app=a[p][p],aqq=a[q][q],apq=a[p][q];
+      a[p][p]=c*c*app-2*s*c*apq+s*s*aqq;
+      a[q][q]=s*s*app+2*s*c*apq+c*c*aqq;
+      a[p][q]=a[q][p]=0;
+      for(let k=0;k<n;k++){
+        if(k!==p&&k!==q){
+          const akp=a[k][p],akq=a[k][q];
+          a[k][p]=a[p][k]=c*akp-s*akq;
+          a[k][q]=a[q][k]=s*akp+c*akq;
+        }
+      }
+    }
+    return Array.from({length:n},(_,i)=>Math.max(0,a[i][i])).sort((x,y)=>y-x);
+  }
+  function manipulabilityMetrics(j){
+    const m=j.length;
+    const jjt=Array.from({length:m},(_,r)=>Array.from({length:m},(_,c)=>
+      j[r].reduce((sum,v,k)=>sum+v*j[c][k],0)));
+    const eigs=symmetricEigenvalues(jjt);
+    const sigmas=eigs.map(v=>Math.sqrt(v));
+    const sigmaMax=sigmas[0]||0;
+    const sigmaMin=sigmas[sigmas.length-1]||0;
+    const det=eigs.reduce((prod,v)=>prod*v,1);
+    const index=Math.sqrt(Math.max(0,det));
+    const conditionNumber=sigmaMin>1e-7?sigmaMax/sigmaMin:Infinity;
+    const status=sigmaMin<1e-3||conditionNumber>80?'singular':conditionNumber>20?'near-singular':'healthy';
+    return {index,sigmaMin,sigmaMax,conditionNumber,status};
+  }
   function linearSolve(matrix,rhs){
     const n=rhs.length,a=matrix.map((row,i)=>[...row,rhs[i]]);
     for(let i=0;i<n;i++){
@@ -37,7 +80,7 @@ const IK = (() => {
       if(Math.abs(a[pivot][i])<1e-12)return null;
       [a[i],a[pivot]]=[a[pivot],a[i]];
       const d=a[i][i];for(let c=i;c<=n;c++)a[i][c]/=d;
-      for(let r=0;r<n;r++)if(r!==i){const f=a[r][i];for(let c=i;c<=n;c++)a[r][c]-=f*a[i][c]}
+      for(let r=0;r<n;r++)if(r!==i){const f=a[r][i];for(let c=i;c<=n;c++)a[r][c]-=f*a[i][c];}
     }
     return a.map(row=>row[n]);
   }
@@ -102,14 +145,29 @@ const IK = (() => {
       const residual=Math.hypot(...error);
       if(!best||residual<best.residual)best={q:q.slice(),residual,iterations:iteration};
       if(residual<0.05)break;
-      const j=jacobian(model,fk),lambda=6+Math.min(40,residual*0.08);
-      const a=Array.from({length:m},(_,r)=>Array.from({length:m},(_,c)=>
-        j[r].reduce((sum,v,k)=>sum+v*j[c][k],0)+(r===c?lambda*lambda:0)));
+      const j=jacobian(model,fk);
+      const jjt=Array.from({length:m},(_,r)=>Array.from({length:m},(_,c)=>
+        j[r].reduce((sum,v,k)=>sum+v*j[c][k],0)));
+      const eigs=symmetricEigenvalues(jjt);
+      const sigmaMin=Math.sqrt(eigs[eigs.length-1]||0);
+      // Adaptive damping: stronger near singularity, lighter in well-conditioned regions.
+      const singularityBoost=sigmaMin<18?(18-sigmaMin)*0.65:0;
+      const lambda=4+Math.min(36,residual*0.07)+singularityBoost;
+      const a=jjt.map((row,r)=>row.map((val,c)=>val+(r===c?lambda*lambda:0)));
       const u=linearSolve(a,error);if(!u)break;
       const delta=Array.from({length:model.count},(_,i)=>u.reduce((sum,v,r)=>sum+j[r][i]*v,0));
-      const size=Math.hypot(...delta),scale=size>0.38?0.38/size:1;
-      const next=q.map((v,i)=>bounds?clamp(v+delta[i]*scale,...bounds[i]):wrap(v+delta[i]*scale));
-      if(iteration===0)firstDelta=delta.map((v,i)=>bounds?next[i]-q[i]:v*scale);
+      const size=Math.hypot(...delta),baseScale=size>0.38?0.38/size:1;
+      // Backtracking line search to prevent overshooting near boundaries or singularities.
+      let stepScale=baseScale;
+      let next=q.map((v,i)=>bounds?clamp(v+delta[i]*stepScale,...bounds[i]):wrap(v+delta[i]*stepScale));
+      for(let attempt=0;attempt<3;attempt++){
+        const trialFk=forward(model,next);
+        const trialRes=Math.hypot(...target.slice(0,m).map((v,i)=>v-trialFk.position[i]));
+        if(trialRes<=residual+0.5)break;
+        stepScale*=0.5;
+        next=q.map((v,i)=>bounds?clamp(v+delta[i]*stepScale,...bounds[i]):wrap(v+delta[i]*stepScale));
+      }
+      if(iteration===0)firstDelta=delta.map((v,i)=>bounds?next[i]-q[i]:v*stepScale);
       if(bounds&&next.every((value,index)=>Math.abs(value-q[index])<1e-12))break;
       q=next;
     }
@@ -142,8 +200,6 @@ const IK = (() => {
       return {...result,kind:'unreachable',q,seed:q.slice(),firstDelta:null,iterations:0,
         reason:'目标不满足当前模型的必要几何条件，确定不可达'};
     }
-    // A drag normally moves the target slightly. Continue from the last legal solution
-    // before trying other configurations that could jump to a different branch.
     if(reference){
       const continued=iterate(model,target,reference,bounds);
       if(continued.residual<exactTolerance)return {...result,...continued,kind:'solved'};
@@ -163,7 +219,6 @@ const IK = (() => {
     const bounded=bounds?patterns.map(seed=>iterate(model,target,seed,bounds)):[];
     let best=selectExact(bounded,branch,anchor,Boolean(reference));
     if(!best){
-      // An unconstrained solution still explains which limit blocks a trajectory.
       const candidates=patterns.map(seed=>iterate(model,target,seed));
       if(bounds){
         const legal=candidates.flatMap(candidate=>{
@@ -178,7 +233,6 @@ const IK = (() => {
     return {...result,...best,kind:best.residual<exactTolerance?'solved':'approximate',
       reason:'本次数值迭代未找到满足误差阈值的解'};
   }
-  // The trajectory UI supplies joint limits in degrees and seed angles in radians.
   function solve(model,target,branch,{start,limits,reference}={}){
     const bounds=limits?.slice(0,model.count).map(pair=>pair.map(value=>value*degreesToRadians));
     const answer=model.mode==='planar'&&model.count===2
@@ -187,10 +241,17 @@ const IK = (() => {
     if(answer.kind==='unreachable')answer.q=start?.slice(0,model.count)??Array(model.count).fill(0);
     const fk=forward(model,answer.q),j=jacobian(model,fk);
     const m=model.mode==='planar'?2:3;
+    const manip=manipulabilityMetrics(j);
     answer.fk=fk;answer.jacobian=j;
+    answer.manipulability=manip.index;
+    answer.conditionNumber=manip.conditionNumber;
+    answer.singularity=manip.status;
     answer.residual=answer.kind==='unreachable'?null:Math.hypot(...target.slice(0,m).map((v,i)=>v-fk.position[i]));
     return answer;
   }
-  return {I,mul,rotation,localTransform,forward,jacobian,solve,analyticalTwoLink,foldedPlanarPose,jointLimitToleranceDeg};
+  return {
+    I,mul,rotation,localTransform,forward,jacobian,solve,
+    analyticalTwoLink,foldedPlanarPose,jointLimitToleranceDeg,manipulabilityMetrics
+  };
 })();
 if(typeof module!=='undefined'&&module.exports)module.exports=IK;

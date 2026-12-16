@@ -1,6 +1,6 @@
 (() => {
   const $ = id => document.getElementById(id);
-  const { jointRange: range, closureTolerance } = RobotStudio;
+  const { jointRange: range, jointBounds, closureTolerance } = RobotStudio;
   const maximumJoints = 8;
   const makeJoint = (type = 'R', axis = 'Z', value = 0, length = 75) => ({ type, axis, value, length });
   const makeLeg = (lift = 0) => [makeJoint('P', 'Z', lift)];
@@ -23,11 +23,31 @@
       home: StewartRobot.homePose, values: StewartRobot.homePose.slice()
     }
   };
+  const stewartDemoPose = [20, -15, 250, 15, -12, 18];
+  const deltaIkRanges = [[-130, 130], [-130, 130], [110, 270]];
   let topology = 'serial', model = configurations.serial, inspected = '', workspaceVisible = true;
-  let particleMode = false, particlePart = '', exploded = false;
+  let deltaMode = 'fk';
+  let deltaTarget = [0, 0, 195];
+  let deltaIkError = '';
+  let projectionMode = 'perspective';
+  let gizmoEnabled = false;
+  let ellipsoidEnabled = false;
+  let activeMatrixCol = '';
+  let ikSolverMethod = 'dls';
+  let trailEnabled = false;
+  let demoMotionFrame;
+  let demoMotionStart = 0;
+  let demoBaseCenter = null;
+  let lastIkStats = null;
+  let particleMode = false, particlePart = '', particleIsolated = false, exploded = false;
   let particleRanges, particleCutEnabled = false, particleCutReverse = false;
-  let workspaceKey, cachedWorkspace, currentReport, referencePosition;
+  let particleCutProgress = 50, cutScanFrame, cutScanDirection = 1, cutScanLast = 0;
+  let workspaceKey, cachedWorkspace, workspaceTimer, currentReport, referencePosition;
   const view = createStudioView($('robot-view'), inspectJoint, selectParticle);
+  const hudEngineBadge = $('hud-engine-badge');
+  if (hudEngineBadge) {
+    hudEngineBadge.textContent = view.engine === 'webgl' ? 'WebGL PBR' : '2D 视图';
+  }
   const particleSelect = $('particle-part');
   const config = $('configuration');
   const groups = $('joint-groups');
@@ -37,24 +57,37 @@
   const jointsFor = group => group === 'wrist' ? model.wrist : model.branches[Number(group)];
   const liftReadout = lift => model.branches.every(leg => leg[0].value === lift) ? `${lift} mm` : '未同步';
 
-  function getWorkspace() {
+  function computeWorkspaceKey() {
     const mechanism = mechanisms[topology];
     if (mechanism) {
-      const key = topology === 'delta' ? topology : JSON.stringify([topology, ...mechanism.values.slice(3)]);
-      if (key !== workspaceKey) {
-        cachedWorkspace = topology === 'delta'
-          ? DeltaRobot.workspace() : { ...StewartRobot.workspace(mechanism.values), kind: 'stewart-samples' };
-        workspaceKey = key;
-      }
+      return topology === 'delta' ? topology : JSON.stringify([topology, ...mechanism.values.slice(3)]);
+    }
+    return JSON.stringify(model.topology === 'serial'
+      ? model.wrist.map(joint => [joint.type, joint.axis, joint.length, ...jointBounds(joint)])
+      : model.branches.map(leg => leg.map(({ type, axis, value }, index) => [type, axis, index === 0 ? 0 : value])));
+  }
+
+  function getWorkspace(deferCompute = false) {
+    const key = computeWorkspaceKey();
+    if (key === workspaceKey && cachedWorkspace) return cachedWorkspace;
+    if (deferCompute && cachedWorkspace && workspaceKey && workspaceKey.startsWith(key.slice(0, 8))) {
+      clearTimeout(workspaceTimer);
+      workspaceTimer = setTimeout(() => {
+        workspaceTimer = undefined;
+        renderPose(false);
+      }, 120);
       return cachedWorkspace;
     }
-    const key = JSON.stringify(model.topology === 'serial'
-      ? model.wrist.map(({ type, axis, length }) => [type, axis, length])
-      : model.branches.map(leg => leg.map(({ type, axis, value }, index) => [type, axis, index === 0 ? 0 : value])));
-    if (key !== workspaceKey) {
+    clearTimeout(workspaceTimer);
+    workspaceTimer = undefined;
+    const mechanism = mechanisms[topology];
+    if (mechanism) {
+      cachedWorkspace = topology === 'delta'
+        ? DeltaRobot.workspace() : { ...StewartRobot.workspace(mechanism.values), kind: 'stewart-samples' };
+    } else {
       cachedWorkspace = RobotStudio.workspace(model);
-      workspaceKey = key;
     }
+    workspaceKey = key;
     return cachedWorkspace;
   }
 
@@ -74,8 +107,8 @@
     return `${space.points.length} 个可达位置样本 · ${basis[space.kind]} · 蓝至绿表示 Z 由低到高`;
   }
 
-  function visibleWorkspace() {
-    const space = workspaceVisible && !particleMode ? getWorkspace() : null;
+  function visibleWorkspace(deferCompute = false) {
+    const space = workspaceVisible && !particleMode ? getWorkspace(deferCompute) : null;
     const summary = $('workspace-summary');
     summary.hidden = !space;
     if (space) summary.textContent = workspaceDescription(space);
@@ -100,35 +133,274 @@
     renderPose();
   }
 
+  function syncIsolateButton() {
+    const button = $('particle-isolate');
+    if (!particlePart) particleIsolated = false;
+    button.disabled = !particlePart;
+    button.setAttribute('aria-pressed', String(particleIsolated));
+    button.textContent = particleIsolated ? '恢复整机' : '仅看此件';
+  }
+
+  function syncCutScanButton() {
+    const scanning = cutScanFrame !== undefined;
+    const button = $('particle-cut-scan');
+    button.setAttribute('aria-pressed', String(scanning));
+    button.textContent = scanning ? '暂停扫描' : '自动扫描';
+  }
+
+  function stopCutScan() {
+    if (cutScanFrame !== undefined) {
+      cancelAnimationFrame(cutScanFrame);
+      cutScanFrame = undefined;
+    }
+    cutScanLast = 0;
+    syncCutScanButton();
+  }
+
+  function startCutScan() {
+    if (!particleMode || !particleCutEnabled || cutScanFrame !== undefined) return;
+    if (particleCutProgress >= 99.5) cutScanDirection = -1;
+    else if (particleCutProgress <= 0.5) cutScanDirection = 1;
+    cutScanLast = performance.now();
+    function step(now) {
+      if (!particleMode || !particleCutEnabled) {
+        stopCutScan();
+        return;
+      }
+      const dt = Math.min(0.1, Math.max(0, (now - cutScanLast) / 1000));
+      cutScanLast = now;
+      const next = StudioParticles.advanceScan(particleCutProgress, cutScanDirection, dt);
+      particleCutProgress = next.progress;
+      cutScanDirection = next.direction;
+      $('particle-cut-position').value = particleCutProgress.toFixed(1);
+      updateParticleDisplay();
+      cutScanFrame = requestAnimationFrame(step);
+    }
+    cutScanFrame = requestAnimationFrame(step);
+    syncCutScanButton();
+  }
+
   function selectParticle(key) {
     particlePart = key;
+    if (!key) particleIsolated = false;
     particleSelect.value = key;
-    view.selectParticle(key);
+    syncIsolateButton();
+    view.selectParticle(key, particleIsolated);
   }
 
   function particleDisplay() {
     const style = $('particle-style').value;
     $('robot-view').dataset.particleStyle = style;
-    if (!particleCutEnabled) return { style, cut: null };
+    const isolated = Boolean(particleIsolated && particlePart);
+    if (!particleCutEnabled) return { style, cut: null, isolated };
     const axis = Number($('particle-cut-axis').value);
     const slider = $('particle-cut-position');
-    const [low, high] = particleRanges[axis];
-    const value = low + (high - low) * slider.valueAsNumber / 100;
+    const [low, high] = (particleRanges ?? [[0, 0], [0, 0], [0, 0]])[axis];
+    const value = low + (high - low) * particleCutProgress / 100;
     const display = `${'XYZ'[axis]} ${particleCutReverse ? '≥' : '≤'} ${format(value, 1)} mm`;
     $('particle-cut-value').textContent = display;
     slider.setAttribute('aria-valuetext', display);
-    return { style, cut: { axis, value, reverse: particleCutReverse, ranges: particleRanges } };
+    return { style, cut: { axis, value, reverse: particleCutReverse, ranges: particleRanges }, isolated };
   }
 
   function updateParticleDisplay() {
     view.setParticleDisplay(particleDisplay());
   }
 
-  function renderView(result, fit) {
+  function updateTelemetryHud() {
+    const badge = $('hud-mode-badge');
+    const metric = $('hud-solver-text');
+    if (!badge || !metric) return;
+    const isDemo = demoMotionFrame !== undefined;
+    const isIk = isDemo || gizmoEnabled || (topology === 'delta' && deltaMode === 'ik') || topology === 'stewart';
+    badge.dataset.mode = isDemo ? 'demo' : (isIk ? 'ik' : 'fk');
+    badge.textContent = isDemo ? '自动演示' : (isIk ? 'IK 逆解' : 'FK 正解');
+    if (topology === 'serial' && lastIkStats && (isDemo || gizmoEnabled)) {
+      const tag = lastIkStats.method.toUpperCase();
+      metric.textContent = `${tag} · 误差 ${format(lastIkStats.error, 2)} mm · ${lastIkStats.iterations} 步 · ${format(lastIkStats.solveMs, 2)} ms`;
+    } else if (topology === 'delta' && (isDemo || deltaMode === 'ik')) {
+      metric.textContent = deltaIkError ? `解析逆解 · 超限` : `解析逆解 · 误差 0.00 mm`;
+    } else if (topology === 'stewart') {
+      const okCount = currentReport?.legs ? currentReport.legs.filter(l => l.withinStroke).length : 6;
+      metric.textContent = `六缸解析逆解 · ${okCount}/6 在行程内`;
+    } else {
+      metric.textContent = '';
+    }
+  }
+
+  function stopDemoMotion() {
+    if (demoMotionFrame !== undefined) {
+      cancelAnimationFrame(demoMotionFrame);
+      demoMotionFrame = undefined;
+    }
+    demoBaseCenter = null;
+    view.setTargetMarker?.(null);
+    const btn = $('demo-motion-toggle');
+    if (btn) {
+      btn.setAttribute('aria-pressed', 'false');
+      btn.textContent = '自动演示';
+    }
+    updateTelemetryHud();
+  }
+
+  function startDemoMotion() {
+    if (demoMotionFrame !== undefined || particleMode || topology === 'parallel') return;
+    if (!trailEnabled) {
+      trailEnabled = true;
+      $('trail-toggle')?.setAttribute('aria-pressed', 'true');
+      view.setTrailEnabled?.(true);
+    }
+    view.clearTrail?.();
+    demoBaseCenter = currentReport?.positionMm ? currentReport.positionMm.slice() : [150, 0, 120];
+    demoMotionStart = performance.now();
+    const btn = $('demo-motion-toggle');
+    if (btn) {
+      btn.setAttribute('aria-pressed', 'true');
+      btn.textContent = '停止演示';
+    }
+    function tick(now) {
+      if (demoMotionFrame === undefined || particleMode || topology === 'parallel') {
+        stopDemoMotion();
+        return;
+      }
+      const t = (now - demoMotionStart) / 1000 * 1.15;
+      let target;
+      if (topology === 'delta') {
+        target = [Math.sin(t) * 72, Math.sin(2 * t) * 48, 195 + Math.cos(t) * 26];
+      } else if (topology === 'stewart') {
+        target = [Math.sin(t) * 28, Math.sin(2 * t) * 22, 245 + Math.cos(t) * 16];
+      } else {
+        target = [
+          demoBaseCenter[0] + Math.sin(t) * 44,
+          demoBaseCenter[1] + Math.sin(2 * t) * 52,
+          demoBaseCenter[2] + Math.cos(t) * 32
+        ];
+      }
+      view.setTargetMarker?.(target);
+      handleGizmoDrag(target);
+      demoMotionFrame = requestAnimationFrame(tick);
+    }
+    demoMotionFrame = requestAnimationFrame(tick);
+    updateTelemetryHud();
+  }
+
+  function handleGizmoDrag(nextTarget) {
+    if (topology === 'serial' && typeof RobotStudio.solveSerialIK === 'function') {
+      const solved = RobotStudio.solveSerialIK(model, nextTarget, { method: ikSolverMethod, maxIter: ikSolverMethod === 'ccd' ? 32 : 26, tolerance: 0.35 });
+      if (solved) lastIkStats = solved;
+      if (!solved) return;
+      solved.values.forEach((val, idx) => {
+        model.wrist[idx].value = val;
+        const slider = groups.querySelector(`.joint[data-group="wrist"][data-index="${idx}"] [data-action="value"]`);
+        if (slider) {
+          slider.value = val;
+          slider.parentElement.querySelector('output').textContent = measure(model.wrist[idx]);
+        }
+      });
+      renderPose(false, true);
+      return;
+    }
+    if (topology === 'delta') {
+      const clamped = nextTarget.map((v, i) => Math.max(deltaIkRanges[i][0], Math.min(deltaIkRanges[i][1], v)));
+      const inv = DeltaRobot.inverse(clamped);
+      if (inv.kind === 'valid') {
+        deltaTarget = clamped.slice();
+        deltaIkError = '';
+        mechanisms.delta.values = inv.angles.map(a => Number(a.toFixed(2)));
+        if (deltaMode === 'ik') {
+          clamped.forEach((v, i) => {
+            const inp = config.querySelector(`[data-delta-ik-axis="${i}"]`);
+            if (inp) { inp.value = Math.round(v); inp.parentElement.querySelector('output').textContent = `${Math.round(v)} mm`; }
+          });
+          renderDeltaIkReadout();
+        } else {
+          mechanisms.delta.values.forEach((v, i) => {
+            const inp = config.querySelector(`[data-mechanism-index="${i}"]`);
+            if (inp) { inp.value = v; inp.parentElement.querySelector('output').textContent = `${format(v, 1)}°`; }
+          });
+        }
+        renderPose(false, true);
+      }
+      return;
+    }
+    if (topology === 'stewart') {
+      for (let i = 0; i < 3; i++) {
+        const [min, max] = mechanisms.stewart.ranges[i];
+        const v = Math.round(Math.max(min, Math.min(max, nextTarget[i])));
+        mechanisms.stewart.values[i] = v;
+        const inp = config.querySelector(`[data-mechanism-index="${i}"]`);
+        if (inp) { inp.value = v; inp.parentElement.querySelector('output').textContent = `${v}${mechanisms.stewart.units[i]}`; }
+      }
+      renderPose(false, true);
+    }
+  }
+
+  function renderView(result, fit, deferWorkspace = false) {
     $('inspect-bar').hidden = particleMode || Boolean(result.mechanism);
-    $('view-help').textContent = (particleMode ? '点击粒子或从下拉框选部件。拆解仅改变显示。'
-      : result.mechanism ? '' : '点击关节查看数据。') + '拖动或按方向键旋转，用 −／＋ 或滚轮缩放。';
-    const workspace = visibleWorkspace();
+    const effectorSelect = $('effector-select');
+    if (effectorSelect) effectorSelect.hidden = particleMode || topology !== 'serial';
+    const openInIk = $('open-in-ik');
+    if (openInIk) {
+      openInIk.hidden = topology !== 'serial';
+      if (topology === 'serial') {
+        const hasP = model.wrist.some(j => j.type !== 'R');
+        const rotaryCount = model.wrist.filter(j => j.type === 'R').length;
+        openInIk.disabled = rotaryCount === 0;
+        openInIk.textContent = hasP
+          ? '在逆运动学中求解（仅提取 R 轴） →'
+          : (rotaryCount > 6 ? '在逆运动学中求解（前 6 轴） →' : '在逆运动学中求解 →');
+        openInIk.title = hasP
+          ? '逆运动学实验台仅支持 1–6 轴纯旋转（R）串联臂，移交时将自动跳过移动副 P；若需两边末端位姿完全一致，请先选纯旋转构型（如 UR 6-DOF / PUMA 560）或将 P 改为 R。'
+          : '将当前串联臂构型、关节角与限位一键传入逆运动学实验台';
+      }
+    }
+    const exportUrdfBtn = $('export-urdf');
+    if (exportUrdfBtn) exportUrdfBtn.hidden = topology !== 'serial';
+    const solverSel = $('ik-solver-select');
+    if (solverSel) solverSel.hidden = particleMode || topology !== 'serial';
+    const demoBtn = $('demo-motion-toggle');
+    if (demoBtn) demoBtn.hidden = particleMode || topology === 'parallel';
+    const trailBtn = $('trail-toggle');
+    if (trailBtn) trailBtn.hidden = particleMode;
+    const trailClearBtn = $('trail-clear');
+    if (trailClearBtn) trailClearBtn.hidden = particleMode || !trailEnabled;
+
+    if (!particleMode && trailEnabled && currentReport?.positionMm) {
+      view.pushTrailPoint?.(currentReport.positionMm);
+    }
+    updateTelemetryHud();
+    const gizmoBtn = $('gizmo-toggle');
+    if (gizmoBtn) gizmoBtn.hidden = particleMode || topology === 'parallel';
+    const ellipBtn = $('ellipsoid-toggle');
+    if (ellipBtn) ellipBtn.hidden = particleMode || topology !== 'serial';
+
+    // Sync Manipulability Ellipsoid
+    const ellipHud = $('ellipsoid-hud');
+    if (!particleMode && topology === 'serial' && ellipsoidEnabled && typeof RobotStudio.manipulabilityEllipsoid === 'function') {
+      const ellip = RobotStudio.manipulabilityEllipsoid(model);
+      view.setEllipsoid?.(ellip);
+      if (ellipHud && ellip) {
+        ellipHud.hidden = false;
+        ellipHud.dataset.status = ellip.status;
+        const label = ellip.status === 'singular' ? '接近奇异' : ellip.status === 'caution' ? '各向异性偏高' : '灵巧度良好';
+        const kappaText = Number.isFinite(ellip.conditionNumber) && ellip.conditionNumber < 999 ? format(ellip.conditionNumber, 1) : '∞';
+        ellipHud.textContent = `可操作度椭球 · κ=${kappaText} · 各向同性 ${Math.round(ellip.isotropy * 100)}% · ${label}`;
+      }
+    } else {
+      view.setEllipsoid?.(null);
+      if (ellipHud) ellipHud.hidden = true;
+    }
+
+    // Sync 3D Interactive Translation Gizmo
+    const gizmoCenter = (!particleMode && gizmoEnabled && topology !== 'parallel' && currentReport?.positionMm)
+      ? currentReport.positionMm : null;
+    view.setGizmo?.(Boolean(gizmoCenter), gizmoCenter, handleGizmoDrag);
+
+    // Sync Matrix Column Highlight
+    view.setMatrixHighlight?.(activeMatrixCol && currentReport?.transform ? currentReport.transform : null, activeMatrixCol);
+    $('view-help').textContent = (particleMode ? '点击粒子或下拉选部件，可仅看此件或剖切扫描。视图操作不改计算与导出。'
+      : result.mechanism ? '' : '点击关节查看数据。') + '左键拖动旋转，右键或 Shift+拖动平移，滚轮或双指缩放。';
+    const workspace = visibleWorkspace(deferWorkspace);
     if (!particleMode) {
       view.update(result, fit, inspected, workspace);
       return;
@@ -139,8 +411,12 @@
       part.id !== options[i].value || part.label !== options[i].text)) {
       particleSelect.replaceChildren(new Option('整机', ''), ...parts.map(part => new Option(part.label, part.id)));
     }
-    if (!parts.some(part => part.id === particlePart)) particlePart = '';
+    if (!parts.some(part => part.id === particlePart)) {
+      particlePart = '';
+      particleIsolated = false;
+    }
     particleSelect.value = particlePart;
+    syncIsolateButton();
     particleRanges = StudioParticles.bounds(parts);
     view.update(result, fit, particlePart, workspace, { parts, ...particleDisplay() });
   }
@@ -154,15 +430,55 @@
       <select id="${id}" data-action="${action}" data-group="${group}">${options}</select></label>`;
   }
 
+  function renderDeltaIkReadout() {
+    const el = $('delta-ik-readout');
+    if (!el) return;
+    if (deltaIkError) {
+      el.dataset.state = 'warn';
+      el.textContent = `不可达：${deltaIkError}`;
+    } else {
+      el.dataset.state = 'ok';
+      const [a1, a2, a3] = mechanisms.delta.values;
+      el.textContent = `解析逆解：θ₁=${format(a1, 1)}° · θ₂=${format(a2, 1)}° · θ₃=${format(a3, 1)}°`;
+    }
+  }
+
   function renderConfiguration(preserveGroups = true) {
     document.querySelectorAll('[data-topology]').forEach(button =>
       button.setAttribute('aria-pressed', button.dataset.topology === topology));
     const mechanism = mechanisms[topology];
     if (mechanism) {
       $('joint-budget').textContent = topology === 'delta'
-        ? '三轴平移 · 动平台朝向固定'
+        ? (deltaMode === 'ik' ? '解析逆解 · 拖动目标 XYZ 实时反算主动臂角' : '三轴平移 · 动平台朝向固定')
         : `六轴位姿 · 支链长度 ${StewartRobot.stroke.join('–')} mm`;
       groups.replaceChildren();
+      if (topology === 'delta') {
+        const modeBar = `<div class="delta-mode-toggle" role="group" aria-label="Delta 求解模式">
+          <button type="button" data-delta-mode="fk" aria-pressed="${deltaMode === 'fk'}">正解 FK（角度）</button>
+          <button type="button" data-delta-mode="ik" aria-pressed="${deltaMode === 'ik'}">逆解 IK（XYZ）</button>
+        </div>`;
+        if (deltaMode === 'ik') {
+          const ikLabels = ['目标 X', '目标 Y', '目标 Z'];
+          config.innerHTML = `${modeBar}<div class="mechanism-controls">${ikLabels.map((label, index) => {
+            const [min, max] = deltaIkRanges[index];
+            const value = Math.round(deltaTarget[index]);
+            return `<label class="slider"><span>${label}</span>
+              <input type="range" data-delta-ik-axis="${index}" min="${min}" max="${max}" step="1" value="${value}" aria-label="${label} 毫米">
+              <output>${value} mm</output></label>`;
+          }).join('')}</div><p id="delta-ik-readout" class="delta-ik-readout" role="status"></p>`;
+          renderDeltaIkReadout();
+          return;
+        }
+        config.innerHTML = `${modeBar}<div class="mechanism-controls">${mechanism.labels.map((label, index) => {
+          const [min, max] = mechanism.ranges[index], value = Number(format(mechanism.values[index], 1));
+          const unit = mechanism.units[index];
+          return `<label class="slider"><span>${label}</span>
+            <input type="range" data-mechanism-index="${index}" min="${min}" max="${max}" step="0.5" value="${value}"
+              aria-label="${label} 角度">
+            <output>${value}${unit}</output></label>`;
+        }).join('')}</div>`;
+        return;
+      }
       config.innerHTML = `<div class="mechanism-controls">${mechanism.labels.map((label, index) => {
         const [min, max] = mechanism.ranges[index], value = mechanism.values[index];
         const unit = mechanism.units[index];
@@ -170,7 +486,7 @@
           <input type="range" data-mechanism-index="${index}" min="${min}" max="${max}" value="${value}"
             aria-label="${label}${unit.trim() === 'mm' ? ' 毫米' : ' 角度'}">
           <output>${value}${unit}</output></label>`;
-      }).join('')}</div>`;
+      }).join('')}</div><button type="button" class="demo-trigger" data-action="stewart-cut-demo">六支链剖切示例</button>`;
       return;
     }
     const open = preserveGroups ? [...groups.querySelectorAll('details[open]')].map(el => el.dataset.group) : [];
@@ -188,12 +504,12 @@
 
     const sections = model.branches.map((joints, index) => [String(index), `支链 ${index + 1}`, joints]);
     if (model.wrist.length) sections.push(['wrist', '串联臂', model.wrist]);
-    const options = sections.flatMap(([group,label,joints]) =>
-      joints.map((_,i)=>({ key:`${group}:${i}`, label:`${label} · J${i+1}` })));
-    if (!options.some(option=>option.key===inspected)) inspected='';
-    $('joint-inspect').innerHTML='<option value="">整机</option>' + options.map(({key,label}) =>
+    const options = sections.flatMap(([group, label, joints]) =>
+      joints.map((_, i) => ({ key: `${group}:${i}`, label: `${label} · J${i + 1}` })));
+    if (!options.some(option => option.key === inspected)) inspected = '';
+    $('joint-inspect').innerHTML = '<option value="">整机</option>' + options.map(({ key, label }) =>
       `<option value="${key}">${label}</option>`).join('');
-    $('joint-inspect').value=inspected;
+    $('joint-inspect').value = inspected;
     groups.innerHTML = sections.map(([group, label, joints], index) => {
       const opened = open.includes(group) || (!open.length && (index === 0 || group === 'wrist'));
       const counter = model.topology === 'serial' ? '' :
@@ -209,7 +525,7 @@
     const fieldLabel = `${label} J${index + 1}`;
     const axisOptions = ['X', 'Y', 'Z'].map(axis =>
       `<option value="${axis}" ${joint.axis === axis ? 'selected' : ''}>${axis} 轴</option>`).join('');
-    return `<div class="joint ${inspected===`${group}:${index}`?'is-inspected':''}" data-group="${group}" data-index="${index}">
+    return `<div class="joint ${inspected === `${group}:${index}` ? 'is-inspected' : ''}" data-group="${group}" data-index="${index}">
       <strong>J${index + 1}</strong>
       <select data-action="type" aria-label="${fieldLabel} 类型">
         <option value="R" ${joint.type === 'R' ? 'selected' : ''}>R 转动</option>
@@ -218,7 +534,7 @@
       <select data-action="axis" aria-label="${fieldLabel} 本地轴">${axisOptions}</select>
       <label class="slider">
         <span>关节量</span>
-        <input aria-label="${fieldLabel} 关节量" data-action="value" type="range" min="-${range(joint)}" max="${range(joint)}" value="${joint.value}">
+        <input aria-label="${fieldLabel} 关节量" data-action="value" type="range" min="${jointBounds(joint)[0]}" max="${jointBounds(joint)[1]}" value="${joint.value}">
         <output>${measure(joint)}</output>
       </label>
       ${group === 'wrist' ? `<label class="length">连杆长度 mm
@@ -231,8 +547,8 @@
     $('matrix-table').hidden = !matrix;
     $('matrix-note').hidden = Boolean(matrix);
     $('matrix-note').textContent = note;
-    if (matrix) $('pose-matrix').innerHTML = matrix.map(row =>
-      `<tr>${row.map(value => `<td>${format(value, 3)}</td>`).join('')}</tr>`).join('');
+    if (matrix) $('pose-matrix').innerHTML = matrix.map((row, r) =>
+      `<tr>${row.map((value, c) => `<td data-row="${r}" data-col="${c}">${format(value, 3)}</td>`).join('')}</tr>`).join('');
   }
 
   function comparisonPosition() {
@@ -264,7 +580,7 @@
     $('delta-distance').textContent = format(Math.hypot(...displacement));
   }
 
-  function renderMechanism(mechanism, fit) {
+  function renderMechanism(mechanism, fit, deferWorkspace = false) {
     const isDelta = topology === 'delta';
     const solver = isDelta ? DeltaRobot : StewartRobot;
     const { values } = mechanism;
@@ -283,6 +599,9 @@
     $('pose-status').textContent = status;
     $('pose-status').dataset.state = valid ? 'valid' : 'approximate';
     const center = valid ? result.center : null;
+    if (isDelta && valid && deltaMode === 'fk') {
+      deltaTarget = center.slice();
+    }
     const angles = isDelta ? [0, 0, 0] : values.slice(3).reverse();
     const matrix = center ? IK.I() : null;
     ['x', 'y', 'z'].forEach((axis, index) =>
@@ -304,11 +623,24 @@
       ? (valid ? `最大 ${format(result.maxRodError, 3)} mm` : '无工作位姿')
       : `${result.legs.filter(leg => leg.withinStroke).length} / 6 在行程内`;
     closure.dataset.warning = String(!valid);
+
+    const tiltEl = $('stewart-tilt');
+    if (tiltEl) {
+      if (!isDelta && Number.isFinite(result.maxJointTiltDeg)) {
+        const highTilt = result.maxJointTiltDeg > 35;
+        tiltEl.hidden = false;
+        tiltEl.dataset.warning = String(highTilt);
+        tiltEl.textContent = `最大铰链摆角 ${format(result.maxJointTiltDeg, 1)}°${highTilt ? '（接近球铰极限）' : ''}`;
+      } else {
+        tiltEl.hidden = true;
+      }
+    }
+
     $('closure-legs').innerHTML = result.legs.map((leg, index) => {
       const warn = isDelta ? !valid : !leg.withinStroke;
       const value = isDelta
         ? (valid ? `${leg.rodErrors.map(error => format(Math.abs(error), 3)).join(' / ')} mm` : '—')
-        : `${format(leg.length, 1)} mm${warn ? ' · 超限' : ''}`;
+        : `${format(leg.length, 1)} mm${Number.isFinite(leg.jointTiltDeg) ? ` · ${format(leg.jointTiltDeg, 1)}°` : ''}${warn ? ' · 超限' : ''}`;
       return `<div class="leg-error" data-warning="${warn}"><span>支链 ${index + 1}</span><span>${value}</span></div>`;
     }).join('');
     currentReport = {
@@ -321,20 +653,22 @@
           rods: valid ? result.legs.map(leg => leg.rodLengths.map((lengthMm, side) => ({
             lengthMm, absoluteErrorMm: leg.rodErrors[side]
           }))) : null,
-          // Legacy reports used rodsMm for absolute length errors grouped by leg.
           rodsMm: result.legs.map(leg => leg.rodErrors) }
         : { requestedPose: { positionMm: values.slice(0, 3), rollPitchYawDeg: values.slice(3) },
-          strokeMm: solver.stroke, legs: result.legs.map(({ length, withinStroke }) => ({ lengthMm: length, withinStroke })) })
+          strokeMm: solver.stroke, maxJointTiltDeg: result.maxJointTiltDeg,
+          legs: result.legs.map(({ length, withinStroke, jointTiltDeg }) => ({ lengthMm: length, withinStroke, jointTiltDeg })) })
     };
     renderPositionComparison();
-    renderView({ chains: [], mechanism: { ...result, topology } }, fit);
+    renderView({ chains: [], mechanism: { ...result, topology } }, fit, deferWorkspace);
   }
 
-  function renderPose(fit = false) {
+  function renderPose(fit = false, deferWorkspace = false) {
     if (mechanisms[topology]) {
-      renderMechanism(mechanisms[topology], fit);
+      renderMechanism(mechanisms[topology], fit, deferWorkspace);
       return;
     }
+    const tiltEl = $('stewart-tilt');
+    if (tiltEl) tiltEl.hidden = true;
     const result = RobotStudio.evaluate(model);
     const { position, angles, singular } = RobotStudio.pose(result.matrix);
     const { platform } = result;
@@ -361,7 +695,7 @@
       $('closure-error').textContent = `最大 ${format(platform.maximumError, 3)} mm`;
       $('closure-error').dataset.warning = String(Boolean(openLoop));
       $('closure-legs').innerHTML = platform.errors.map((error, index) =>
-        `<div class="leg-error" data-warning="${error > closureTolerance}"><span>支链 ${index+1}</span><span>${format(error, 3)} mm</span></div>`).join('');
+        `<div class="leg-error" data-warning="${error > closureTolerance}"><span>支链 ${index + 1}</span><span>${format(error, 3)} mm</span></div>`).join('');
     }
     $('joint-inspector').hidden = particleMode || !inspected;
     if (inspected) {
@@ -390,19 +724,30 @@
       } : null
     };
     renderPositionComparison();
-    renderView(result, fit);
+    renderView(result, fit, deferWorkspace);
   }
 
   function updateSlider(input, joint) {
-    input.min = -range(joint);
-    input.max = range(joint);
+    const [lo, hi] = jointBounds(joint);
+    input.min = lo;
+    input.max = hi;
     input.value = joint.value;
     input.parentElement.querySelector('output').textContent = measure(joint);
+  }
+
+  function markCustomPreset(noteText = '') {
+    const sel = $('preset-select');
+    if (sel && sel.querySelector('option[value="custom"]')) {
+      sel.value = 'custom';
+    }
+    const note = $('preset-note');
+    if (note && noteText) note.textContent = noteText;
   }
 
   function applyStructure(event) {
     const { action, group } = event.target.dataset;
     if (action !== 'branch-count' && action !== 'joint-count') return;
+    markCustomPreset('当前为自定义修改后的机构参数。');
     const count = Number(event.target.value);
     const focusId = event.target.id;
     if (action === 'branch-count') {
@@ -428,13 +773,14 @@
     event.target.parentElement.querySelector('output').textContent = measure(joint);
     const lift = config.querySelector('[data-action="lift"]');
     if (lift) lift.parentElement.querySelector('output').textContent = liftReadout(Number(lift.value));
-    renderPose();
+    renderPose(false, true);
   }
 
   function applyJointSettings(event) {
     const field = event.target;
     const { action } = field.dataset;
     if (!['type', 'axis', 'length'].includes(action)) return;
+    markCustomPreset('当前为自定义修改后的机构参数。');
     const row = field.closest('.joint');
     const joint = jointsFor(row.dataset.group)[Number(row.dataset.index)];
     if (action === 'length') {
@@ -449,13 +795,58 @@
     renderPose(action === 'length' || workspaceVisible);
   }
 
+  function applyStewartCutDemo(event) {
+    stopCutScan();
+    stopDemoMotion();
+    if (topology !== 'stewart') referencePosition = null;
+    topology = 'stewart';
+    mechanisms.stewart.values = stewartDemoPose.slice();
+    markCustomPreset('Stewart 六支链倾斜剖切演示位姿（Z 轴往复扫描）。');
+    inspected = '';
+    particleMode = true;
+    particlePart = '';
+    particleIsolated = false;
+    exploded = false;
+    particleCutEnabled = true;
+    particleCutReverse = false;
+    particleCutProgress = 60;
+    cutScanDirection = 1;
+    $('particle-toggle').setAttribute('aria-pressed', 'true');
+    $('robot-view').dataset.viewMode = 'particles';
+    $('particle-controls').hidden = false;
+    $('particle-cut-toggle').setAttribute('aria-pressed', 'true');
+    $('particle-cut-panel').hidden = false;
+    $('particle-cut-axis').value = '2';
+    $('particle-cut-position').value = '60';
+    $('particle-cut-reverse').setAttribute('aria-pressed', 'false');
+    $('workspace-toggle').hidden = true;
+    $('particle-explode').textContent = '拆解';
+    $('particle-explode').setAttribute('aria-pressed', 'false');
+    $('export-status').textContent = '';
+    $('closure-details').open = true;
+    syncIsolateButton();
+    view.setExploded(false);
+    renderConfiguration(false);
+    view.orient('iso');
+    renderPose(true);
+    startCutScan();
+    if (event.detail === 0) $('particle-cut-scan').focus();
+  }
+
   document.querySelectorAll('[data-topology]').forEach(button => button.addEventListener('click', () => {
     if (button.dataset.topology !== topology) {
+      stopCutScan();
+      stopDemoMotion();
+      view.clearTrail?.();
+      lastIkStats = null;
       referencePosition = null;
       particlePart = '';
+      particleIsolated = false;
+      deltaIkError = '';
     }
     topology = button.dataset.topology;
     if (configurations[topology]) model = configurations[topology];
+    markCustomPreset('已手动切换机构类型。可随时从经典构型库重新加载预设。');
     inspected = '';
     $('export-status').textContent = '';
     $('closure-details').open = Boolean(mechanisms[topology]);
@@ -466,6 +857,54 @@
   document.querySelectorAll('[data-zoom]').forEach(button => {
     button.addEventListener('click', () => view.zoomBy(Number(button.dataset.zoom)));
   });
+
+  $('effector-select')?.addEventListener('change', event => {
+    view.setEffector?.(event.target.value);
+  });
+
+  $('projection-toggle')?.addEventListener('click', event => {
+    projectionMode = projectionMode === 'perspective' ? 'ortho' : 'perspective';
+    const isOrtho = projectionMode === 'ortho';
+    event.currentTarget.setAttribute('aria-pressed', String(isOrtho));
+    event.currentTarget.textContent = isOrtho ? '正交' : '透视';
+    view.setProjection?.(projectionMode);
+  });
+
+  $('export-png')?.addEventListener('click', () => {
+    const dataUrl = view.exportPNG?.();
+    if (!dataUrl) return;
+    const link = document.createElement('a');
+    link.href = dataUrl;
+    link.download = `RoboLab-${topology}-3D视图.png`;
+    link.click();
+    $('export-status').textContent = `已导出 RoboLab-${topology}-3D视图.png`;
+  });
+
+  $('open-in-ik')?.addEventListener('click', () => {
+    if (typeof LabState === 'undefined' || topology !== 'serial') return;
+    const allRotary = model.wrist.filter(j => j.type === 'R');
+    const rotary = allRotary.slice(0, 6);
+    if (!rotary.length) {
+      $('export-status').textContent = '当前串联臂不含 R 转动关节，无法导入逆运动学实验台。';
+      return;
+    }
+    const droppedPrismatic = model.wrist.length - allRotary.length;
+    const truncatedRotary = Math.max(0, allRotary.length - rotary.length);
+    const allZ = rotary.every(j => j.axis === 'Z');
+    const payload = {
+      source: 'studio',
+      mode: allZ ? 'planar' : 'spatial',
+      lengths: rotary.map(j => j.length),
+      axes: rotary.map(j => j.axis),
+      anglesDeg: rotary.map(j => Number(format(j.value, 2))),
+      limits: rotary.map(j => jointBounds(j)),
+      ...(droppedPrismatic > 0 ? { droppedPrismatic } : {}),
+      ...(truncatedRotary > 0 ? { truncatedRotary } : {})
+    };
+    LabState.saveSharedArm(payload);
+    window.location.href = LabState.buildHandoffUrl('index.html', payload);
+  });
+
   $('workspace-toggle').addEventListener('click', event => {
     workspaceVisible = !workspaceVisible;
     event.currentTarget.setAttribute('aria-pressed', String(workspaceVisible));
@@ -473,7 +912,10 @@
   });
   $('particle-toggle').addEventListener('click', event => {
     particleMode = !particleMode;
+    stopCutScan();
+    stopDemoMotion();
     particlePart = '';
+    particleIsolated = false;
     exploded = false;
     event.currentTarget.setAttribute('aria-pressed', String(particleMode));
     $('robot-view').dataset.viewMode = particleMode ? 'particles' : 'solid';
@@ -481,27 +923,69 @@
     $('particle-cut-panel').hidden = !particleMode || !particleCutEnabled;
     $('workspace-toggle').hidden = particleMode;
     $('particle-explode').textContent = '拆解';
+    $('particle-explode').setAttribute('aria-pressed', 'false');
+    syncIsolateButton();
     renderPose(true);
   });
   $('particle-explode').addEventListener('click', event => {
     exploded = !exploded;
     event.currentTarget.textContent = exploded ? '聚合' : '拆解';
+    event.currentTarget.setAttribute('aria-pressed', String(exploded));
     view.setExploded(exploded);
+  });
+  $('particle-isolate').addEventListener('click', () => {
+    if (!particlePart) return;
+    particleIsolated = !particleIsolated;
+    syncIsolateButton();
+    updateParticleDisplay();
   });
   particleSelect.addEventListener('change', () => selectParticle(particleSelect.value));
   $('particle-style').addEventListener('change', updateParticleDisplay);
   $('particle-cut-toggle').addEventListener('click', event => {
     particleCutEnabled = !particleCutEnabled;
+    if (!particleCutEnabled) stopCutScan();
     event.currentTarget.setAttribute('aria-pressed', String(particleCutEnabled));
     $('particle-cut-panel').hidden = !particleCutEnabled;
     updateParticleDisplay();
   });
   $('particle-cut-axis').addEventListener('change', updateParticleDisplay);
-  $('particle-cut-position').addEventListener('input', updateParticleDisplay);
+  $('particle-cut-position').addEventListener('pointerdown', stopCutScan);
+  for (const eventName of ['input', 'change']) {
+    $('particle-cut-position').addEventListener(eventName, event => {
+      stopCutScan();
+      particleCutProgress = event.target.valueAsNumber;
+      updateParticleDisplay();
+    });
+  }
   $('particle-cut-reverse').addEventListener('click', event => {
     particleCutReverse = !particleCutReverse;
     event.currentTarget.setAttribute('aria-pressed', String(particleCutReverse));
     updateParticleDisplay();
+  });
+  $('particle-cut-scan').addEventListener('click', () => {
+    if (cutScanFrame !== undefined) stopCutScan();
+    else startCutScan();
+  });
+  $('stewart-cut-demo').addEventListener('click', applyStewartCutDemo);
+  config.addEventListener('click', event => {
+    if (event.target.dataset.action === 'stewart-cut-demo') {
+      applyStewartCutDemo(event);
+      return;
+    }
+    const modeBtn = event.target.closest('[data-delta-mode]');
+    if (modeBtn && topology === 'delta') {
+      const nextMode = modeBtn.dataset.deltaMode;
+      if (nextMode !== deltaMode) {
+        deltaMode = nextMode;
+        deltaIkError = '';
+        if (deltaMode === 'ik') {
+          const fk = DeltaRobot.evaluate(mechanisms.delta.values);
+          if (fk.kind === 'valid') deltaTarget = fk.center.slice();
+        }
+        renderConfiguration(false);
+        renderPose(false);
+      }
+    }
   });
   $('export-pose').addEventListener('click', () => {
     download('RoboLab-位姿报告.json', JSON.stringify(currentReport, null, 2), 'application/json');
@@ -518,7 +1002,7 @@
     ($('record-position').disabled ? $('result-title') : $('record-position')).focus();
   });
   $('export-workspace').addEventListener('click', () => {
-    const space = getWorkspace();
+    const space = getWorkspace(false);
     if (!space.points.length) {
       $('export-status').textContent = workspaceDescription(space);
       return;
@@ -534,12 +1018,37 @@
   groups.addEventListener('input', applyJointValue);
   config.addEventListener('input', event => {
     const mechanism = mechanisms[topology];
+    const ikAxis = event.target.dataset.deltaIkAxis;
+    if (topology === 'delta' && ikAxis !== undefined) {
+      const idx = Number(ikAxis);
+      const val = Number(event.target.value);
+      deltaTarget[idx] = val;
+      event.target.parentElement.querySelector('output').textContent = `${val} mm`;
+      const inv = DeltaRobot.inverse(deltaTarget);
+      if (inv.kind === 'valid') {
+        deltaIkError = '';
+        mechanisms.delta.values = inv.angles.map(a => Number(a.toFixed(2)));
+        renderDeltaIkReadout();
+        renderPose(false, true);
+      } else {
+        const reasonMap = {
+          'no-intersection': '目标点超出双拉杆三球交点可达包络',
+          'outside-lower-assembly': '交点不在下悬工作区（动平台须低于基座及各肘点）',
+          'out-of-reach': '目标点超出双拉杆几何可达包络',
+          'angle-limit': '所需主动臂角超出行程范围（−40° 至 85°）',
+          'invalid-target': '目标坐标无效'
+        };
+        deltaIkError = reasonMap[inv.reason] ?? '目标位置不可达';
+        renderDeltaIkReadout();
+      }
+      return;
+    }
     const index = event.target.dataset.mechanismIndex;
     if (mechanism && index !== undefined) {
       const value = Number(event.target.value);
       mechanism.values[Number(index)] = value;
       event.target.parentElement.querySelector('output').textContent = value + mechanism.units[index];
-      renderPose();
+      renderPose(false, true);
       return;
     }
     if (event.target.dataset.action !== 'lift') return;
@@ -549,15 +1058,246 @@
       updateSlider(groups.querySelector(`.joint[data-group="${index}"][data-index="0"] [data-action="value"]`), leg[0]);
     });
     event.target.parentElement.querySelector('output').textContent = `${lift} mm`;
-    renderPose();
+    renderPose(false, true);
   });
   $('zero').addEventListener('click', () => {
     const mechanism = mechanisms[topology];
-    if (mechanism) mechanism.values = mechanism.home.slice();
-    else model.branches.flat().concat(model.wrist).forEach(joint => joint.value = 0);
+    if (mechanism) {
+      mechanism.values = mechanism.home.slice();
+      deltaIkError = '';
+      if (topology === 'delta') {
+        const fk = DeltaRobot.evaluate(mechanism.values);
+        if (fk.kind === 'valid') deltaTarget = fk.center.slice();
+      }
+    } else {
+      model.branches.flat().concat(model.wrist).forEach(joint => joint.value = 0);
+    }
     renderConfiguration();
     renderPose(true);
   });
+
+  let incomingHandoffNote = '';
+  if (typeof LabState !== 'undefined') {
+    const currentTheme = LabState.initThemeToggle($('themeToggle'), theme => {
+      view.setTheme?.(theme);
+    });
+    view.setTheme?.(currentTheme);
+
+    const incoming = LabState.readHashPayload();
+    if (incoming && Array.isArray(incoming.lengths) && incoming.lengths.length >= 1) {
+      topology = 'serial';
+      model = configurations.serial;
+      const count = Math.min(maximumJoints, incoming.lengths.length);
+      model.wrist = Array.from({ length: count }, (_, i) => {
+        const len = Math.max(20, Math.min(250, Math.round(Number(incoming.lengths[i]) || 75)));
+        const axis = ['X', 'Y', 'Z'].includes(incoming.axes?.[i]) ? incoming.axes[i] : 'Z';
+        const lim = Array.isArray(incoming.limits?.[i]) && incoming.limits[i].length === 2
+          ? [Math.max(-180, Number(incoming.limits[i][0])), Math.min(180, Number(incoming.limits[i][1]))]
+          : [-180, 180];
+        const lo = Math.min(lim[0], lim[1]);
+        const hi = Math.max(lim[0], lim[1]);
+        const rawVal = Number(incoming.anglesDeg?.[i]) || 0;
+        const val = Math.max(lo, Math.min(hi, Math.round(rawVal * 100) / 100));
+        const joint = makeJoint('R', axis, val, len);
+        if (lo !== -180 || hi !== 180) {
+          joint.min = lo;
+          joint.max = hi;
+        }
+        return joint;
+      });
+      incomingHandoffNote = `已从逆运动学实验台导入 ${count} 轴串联臂构型、关节角与限位。`;
+    }
+  }
+
+  // Phase 3: Gizmo & Ellipsoid toggles
+  $('gizmo-toggle')?.addEventListener('click', event => {
+    gizmoEnabled = !gizmoEnabled;
+    event.currentTarget.setAttribute('aria-pressed', String(gizmoEnabled));
+    renderPose(false);
+  });
+
+  $('ellipsoid-toggle')?.addEventListener('click', event => {
+    ellipsoidEnabled = !ellipsoidEnabled;
+    event.currentTarget.setAttribute('aria-pressed', String(ellipsoidEnabled));
+    renderPose(false);
+  });
+
+  // Phase 4: ViewCube orientation sync
+  const viewcubeEl = $('viewcube');
+  if (viewcubeEl && typeof view.onCameraChange === 'function') {
+    view.onCameraChange(({ yaw, pitch }) => {
+      const pitchDeg = (pitch * 180) / Math.PI;
+      const yawDeg = (yaw * 180) / Math.PI;
+      viewcubeEl.style.transform = `rotateX(${(-pitchDeg).toFixed(1)}deg) rotateY(${(-yawDeg).toFixed(1)}deg)`;
+    });
+  }
+
+  // Phase 4: Formula / Matrix column-to-view highlighting
+  const matrixColHints = {
+    '0': '第 1 列：末端 X 轴在基座系下的单位方向余弦（红色高亮矢量）',
+    '1': '第 2 列：末端 Y 轴在基座系下的单位方向余弦（绿色高亮矢量）',
+    '2': '第 3 列：末端 Z 轴在基座系下的单位方向余弦（蓝色高亮矢量）',
+    '3': '第 4 列：末端原点相对基座的位置向量 [X, Y, Z] mm（金色高亮矢量）'
+  };
+  const poseMatrixEl = $('pose-matrix');
+  const matrixHintEl = $('matrix-formula-hint');
+  function setMatrixColHighlight(col) {
+    activeMatrixCol = col ? `col${col}` : '';
+    poseMatrixEl?.querySelectorAll('td').forEach(td => {
+      const match = col !== '' && td.dataset.col === col && Number(td.dataset.row) < 3;
+      td.classList.toggle('is-col-hot', match && col !== '3');
+      td.classList.toggle('is-col-pos-hot', match && col === '3');
+    });
+    if (matrixHintEl) {
+      matrixHintEl.textContent = col ? matrixColHints[col] : '悬停矩阵列可在三维视图中高亮对应末端基矢量或位置矢量。';
+    }
+    view.setMatrixHighlight?.(activeMatrixCol && currentReport?.transform ? currentReport.transform : null, activeMatrixCol);
+  }
+  poseMatrixEl?.addEventListener('pointerover', event => {
+    const td = event.target.closest('td[data-col]');
+    if (!td) return;
+    setMatrixColHighlight(td.dataset.col);
+  });
+  poseMatrixEl?.addEventListener('pointerleave', () => setMatrixColHighlight(''));
+
+  // Phase 4: Industrial Robot Preset Gallery
+  const presetSelect = $('preset-select');
+  const presetNote = $('preset-note');
+  if (presetSelect && typeof StudioPresets !== 'undefined') {
+    const allPresets = StudioPresets.list();
+    presetSelect.innerHTML = allPresets.map(p => `<option value="${p.id}">${p.name}</option>`).join('')
+      + '<option value="custom" hidden>自定义 / 导入构型</option>';
+    if (incomingHandoffNote) {
+      markCustomPreset(incomingHandoffNote);
+    } else if (presetNote && allPresets[0]) {
+      presetNote.textContent = allPresets[0].note;
+    }
+    presetSelect.addEventListener('change', () => {
+      const preset = StudioPresets.get(presetSelect.value);
+      if (!preset) return;
+      stopCutScan();
+      stopDemoMotion();
+      view.clearTrail?.();
+      lastIkStats = null;
+      referencePosition = null;
+      inspected = '';
+      deltaIkError = '';
+      if (presetNote) presetNote.textContent = preset.note;
+      topology = preset.topology;
+      if (preset.topology === 'serial') {
+        model = configurations.serial;
+        model.wrist = preset.joints.map(j => ({ ...j }));
+        if (preset.effector && $('effector-select')) {
+          $('effector-select').value = preset.effector;
+          view.setEffector?.(preset.effector);
+        }
+      } else if (preset.topology === 'delta') {
+        deltaMode = preset.deltaMode || 'ik';
+        if (preset.target) {
+          deltaTarget = preset.target.slice();
+          const inv = DeltaRobot.inverse(deltaTarget);
+          if (inv.kind === 'valid') mechanisms.delta.values = inv.angles.map(a => Number(a.toFixed(2)));
+        }
+      } else if (preset.topology === 'stewart') {
+        if (preset.pose) mechanisms.stewart.values = preset.pose.slice();
+      }
+      $('closure-details').open = Boolean(mechanisms[topology]);
+      renderConfiguration(false);
+      renderPose(true);
+    });
+  }
+
+  // Phase 4: Keyboard Shortcuts & Cheat Sheet
+  $('shortcut-toggle')?.addEventListener('click', event => {
+    const panel = $('shortcut-panel');
+    if (!panel) return;
+    const open = panel.hidden;
+    panel.hidden = !open;
+    event.currentTarget.setAttribute('aria-expanded', String(open));
+  });
+
+  window.addEventListener('keydown', event => {
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    const tag = document.activeElement?.tagName;
+    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+    const key = event.key.toLowerCase();
+    if (key === '1') view.orient('iso');
+    else if (key === '2') view.orient('front');
+    else if (key === '3') view.orient('top');
+    else if (key === '4') view.orient('left');
+    else if (key === '5') $('projection-toggle')?.click();
+    else if (key === 'f') view.orient('fit');
+    else if (key === 'r') $('zero')?.click();
+    else if (key === 'g' && !$('gizmo-toggle')?.hidden) $('gizmo-toggle')?.click();
+    else if (key === 'e' && !$('ellipsoid-toggle')?.hidden) $('ellipsoid-toggle')?.click();
+    else if (key === 'p') $('particle-toggle')?.click();
+    else if (key === 'w' && !$('workspace-toggle')?.hidden) $('workspace-toggle')?.click();
+    else if (key === 't' && !$('trail-toggle')?.hidden) $('trail-toggle')?.click();
+    else if (key === 'd' && !$('demo-motion-toggle')?.hidden) $('demo-motion-toggle')?.click();
+  });
+
+  // Phase 5: Solver Switcher, 3D Trail, Auto Demo Motion & URDF Import/Export
+  $('ik-solver-select')?.addEventListener('change', event => {
+    ikSolverMethod = event.target.value;
+    lastIkStats = null;
+    updateTelemetryHud();
+  });
+
+  $('trail-toggle')?.addEventListener('click', event => {
+    trailEnabled = !trailEnabled;
+    event.currentTarget.setAttribute('aria-pressed', String(trailEnabled));
+    view.setTrailEnabled?.(trailEnabled);
+    if ($('trail-clear')) $('trail-clear').hidden = !trailEnabled;
+    if (trailEnabled && currentReport?.positionMm) view.pushTrailPoint?.(currentReport.positionMm);
+  });
+
+  $('trail-clear')?.addEventListener('click', () => {
+    view.clearTrail?.();
+  });
+
+  $('demo-motion-toggle')?.addEventListener('click', () => {
+    if (demoMotionFrame !== undefined) stopDemoMotion();
+    else startDemoMotion();
+  });
+
+  $('export-urdf')?.addEventListener('click', () => {
+    if (typeof URDFCore === 'undefined' || topology !== 'serial') return;
+    const xml = URDFCore.serialize(model.wrist, 'robolab_serial_arm');
+    download('RoboLab-机械臂.urdf', xml, 'application/xml;charset=utf-8');
+  });
+
+  $('import-urdf')?.addEventListener('click', () => {
+    $('urdf-file-input')?.click();
+  });
+
+  $('urdf-file-input')?.addEventListener('change', event => {
+    const file = event.target.files?.[0];
+    if (!file || typeof URDFCore === 'undefined') return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const parsed = URDFCore.parse(String(reader.result || ''));
+      if (!parsed.ok) {
+        $('export-status').textContent = `URDF 导入失败：${parsed.error}`;
+        return;
+      }
+      stopCutScan();
+      stopDemoMotion();
+      view.clearTrail?.();
+      topology = 'serial';
+      model = configurations.serial;
+      model.wrist = parsed.joints.map(j => ({ ...j }));
+      inspected = '';
+      lastIkStats = null;
+      const approxHint = parsed.approximated ? '；已按局部 +X 串联连杆模型近似提取轴向与杆长' : '';
+      markCustomPreset(`已导入 URDF「${parsed.name}」（${parsed.joints.length} 个可动关节，含非对称关节限位${approxHint}）。`);
+      $('export-status').textContent = `已导入 ${file.name}（${parsed.joints.length} 轴）`;
+      renderConfiguration(false);
+      renderPose(true);
+    };
+    reader.readAsText(file);
+    event.target.value = '';
+  });
+
   renderConfiguration(false);
   renderPose(true);
 })();

@@ -3,11 +3,13 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#101a29">
+  <meta name="theme-color" content="#0b141e">
   <meta name="description" content="配置 1–6 轴机械臂，求解目标位置、检查关节限位并预演末端运动。">
   <title>RoboLab 2.0 · 机器人逆运动学交互实验</title>
+  <link rel="stylesheet" href="tokens.css">
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="workbench.css">
+  <script src="lab-state.js" defer></script>
   <script src="ik-core.js" defer></script>
   <script src="motion-core.js" defer></script>
   <script src="app.js" defer></script>
@@ -15,14 +17,25 @@
 <body>
 <main class="wrap">
   <header class="top workbench-header">
-    <div class="brand">RoboLab 2.0</div>
+    <div class="workbench-brand-wrap">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span>RoboLab 2.0</div>
+      <div class="workbench-subtitle">
+        <span class="topbar-title">逆运动学交互实验</span>
+        <span class="workbench-version">2D / 3D IK</span>
+      </div>
+    </div>
     <nav class="workbench-nav" aria-label="工作台">
-      <a href="studio.html">三维机构工作台</a>
-      <a href="index.html" aria-current="page">逆运动学实验</a>
+      <div class="workbench-nav-group">
+        <a href="studio.html">三维机构工作台</a>
+        <a href="index.html" aria-current="page">逆运动学实验</a>
+      </div>
+      <button type="button" id="themeToggle" class="theme-toggle" aria-pressed="false">出版白底</button>
     </nav>
   </header>
-  <h1>从目标位置，<span>一步步求关节角</span></h1>
-  <p class="intro">选平面或空间，拖动目标点，再切换解 A/B。看关节角、回代误差和变换矩阵如何一起变化。</p>
+  <div class="ik-hero-strip">
+    <h1>从目标位置，<span>一步步求关节角</span></h1>
+    <p class="intro">拖动目标点或切换解 A/B，实时联动观察关节角、可操作度奇异预警、五次多项式速度曲线与齐次变换矩阵。</p>
+  </div>
 
   <div class="workspace">
     <aside class="card controls" aria-label="机械臂参数">
@@ -45,16 +58,36 @@
       <div class="statusbar"><span id="positionReadout">目标 (150, 125) mm</span><span id="tipReadout"></span><strong id="solveStatus">正在求解…</strong></div>
       <a class="ik-jump" id="compareJump" href="#branchCompare">比较 A/B</a>
       <details class="trajectory-tools" id="motionPlayback">
-        <summary>轨迹验证与关节限位</summary>
+        <summary>轨迹验证、速度曲线与关节限位</summary>
         <div class="scenario-bar" role="group" aria-label="取放工位示例">
           <button type="button" data-scenario="normal" aria-pressed="true">正常取放</button>
           <button type="button" data-scenario="limit" aria-pressed="false">关节超限</button>
           <button type="button" data-scenario="far" aria-pressed="false">目标不可达</button>
+          <label class="loop-toggle" style="margin-left:auto;font-size:11px;color:var(--text-secondary);display:inline-flex;align-items:center;gap:4px;">
+            <input type="checkbox" id="showCartesian"> 叠加直线插补 (MoveL)
+          </label>
         </div>
         <div class="playback">
           <button id="playMotion" class="primary-button" type="button">回放轨迹</button>
           <input id="motionProgress" type="range" min="0" max="100" value="100" aria-label="轨迹回放进度">
           <output id="progressReadout" for="motionProgress">100%</output>
+          <select id="playbackSpeed" aria-label="回放倍速">
+            <option value="0.5">0.5x</option>
+            <option value="1" selected>1x</option>
+            <option value="2">2x</option>
+          </select>
+          <label class="loop-toggle"><input type="checkbox" id="loopMotion"> 循环</label>
+        </div>
+        <div class="motion-chart-wrap" id="motionChartWrap" hidden>
+          <div class="motion-chart-head">
+            <span>五次多项式关节曲线（随回放游标同步）</span>
+            <select id="chartChannel" aria-label="曲线物理量">
+              <option value="qDeg">关节角 q(t) · °</option>
+              <option value="qdDeg" selected>角速度 q̇(t) · °/s</option>
+              <option value="qddDeg">角加速度 q̈(t) · °/s²</option>
+            </select>
+          </div>
+          <canvas id="motionChart" width="620" height="110" aria-label="关节运动学曲线图"></canvas>
         </div>
         <div class="motion-report">
           <strong id="motionStatus" role="status">正在检查…</strong>
@@ -78,6 +111,7 @@
       <div class="field compact" id="branchPicker" hidden><div class="eyebrow">切换解</div><div class="segmented" id="branchButtons"><button type="button" data-branch="a" class="active" aria-pressed="true">解 A</button><button type="button" data-branch="b" aria-pressed="false">解 B</button></div></div>
       <div class="field compact"><div class="eyebrow">试验目标</div><div class="presets"><button id="presetReachable" type="button">可达目标</button><button id="presetFar" type="button">超出臂长</button><button id="presetOrigin" type="button">原点</button></div></div>
       <table class="branch-compare" id="branchCompare" aria-label="平面二轴逆解对照" tabindex="-1">
+        <caption><button id="autoBranch" type="button" aria-pressed="true">自动选解</button></caption>
         <thead><tr><th scope="col">肘形</th><th scope="col">q₁</th><th scope="col">q₂</th><th scope="col">回放</th></tr></thead>
         <tbody>
           <tr data-branch-row="a"><th scope="row"><button data-compare-branch="a" aria-pressed="true" type="button">解 A</button></th><td></td><td></td><td></td></tr>
@@ -86,7 +120,12 @@
       </table>
       <a class="ik-jump" id="targetJump" href="#viewTitle">返回目标图</a>
       <div id="angles" class="angles"></div>
+      <div id="manipBadge" class="manip-badge" data-status="healthy">
+        <span>可操作度 w / 条件数 κ</span>
+        <strong id="manipValue">—</strong>
+      </div>
       <div id="residual" class="residual"></div>
+      <button type="button" id="openInStudio" class="handoff-btn">在三维机构工作台查看当前构型 →</button>
       <a class="calculation-link" id="showCalculations" href="#calculations">查看计算过程与矩阵</a>
     </aside>
   </div>
@@ -106,7 +145,7 @@
     <div id="matrixSteps" class="matrixsteps"></div>
   </section>
   </details>
-  <p class="footnote"><strong>仿真范围</strong>　通用串联旋转关节模型，求解目标为末端位置。回放采用关节空间插值，并验证设定的角度限位。碰撞、末端姿态约束、速度与加速度限位及实机控制不在此版本的验证范围内。</p>
+  <p class="footnote"><strong>仿真范围</strong>　通用串联旋转关节模型，求解目标为末端位置。回放采用关节空间五次多项式插值（可选叠加笛卡尔直线插补对比），并验证设定的角度限位与雅可比可操作度。碰撞与实机控制不在此版本的验证范围内。</p>
 </main>
 </body>
 </html>
