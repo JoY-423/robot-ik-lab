@@ -49,7 +49,7 @@ test('URDFCore.parse imports standard 6-DOF URDF with asymmetric joint limits', 
   assert.ok(Math.abs(parsed.joints[0].max - 180) < 0.2);
   assert.ok(Math.abs(parsed.joints[2].min - (-90)) < 0.2);
   assert.ok(Math.abs(parsed.joints[2].max - 90) < 0.2);
-  assert.equal(parsed.joints[1].length, 237);
+  assert.equal(parsed.joints[1].length, 236.665);
   assert.equal(parsed.approximated, true);
 });
 

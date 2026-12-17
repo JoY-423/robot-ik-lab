@@ -88,6 +88,9 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
   const gridGroup = new THREE.Group();
   const workspaceGroup = new THREE.Group();
   const modelGroup = new THREE.Group();
+  const workcell = new THREE.Group();
+  threeScene.add(workcell);
+  let lastObjects, lastPicked;
   const particleGroup = new THREE.Group();
   const ellipsoidGroup = new THREE.Group();
   const gizmoGroup = new THREE.Group();
@@ -174,6 +177,7 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
 
   function rebuildGrid() {
     clearGroup(gridGroup);
+    const table = sceneData?.engineering?.objects.find(obj => obj.kind === 'table' && obj.visible);
     const light = currentTheme === 'light';
     const isBlue = Boolean(particleParts && particleStyle === 'blueprint');
     const extent = Math.ceil(Math.max(cameraState.radius * 1.9, 350) / 50) * 50;
@@ -198,9 +202,11 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
     const mat = new THREE.LineBasicMaterial({
       vertexColors: true,
       transparent: true,
-      opacity: particleParts ? (isBlue ? 0.72 : 0.35) : (light ? 0.85 : 0.7)
+      opacity: table ? (light ? 0.7 : 0.31) : particleParts ? (isBlue ? 0.72 : 0.35) : (light ? 0.85 : 0.7)
     });
-    gridGroup.add(new THREE.LineSegments(g, mat));
+    const grid = new THREE.LineSegments(g, mat);
+    if (table) grid.position.z = table.pos[2] - 0.2;
+    gridGroup.add(grid);
 
     // Small world origin axes
     const origin = new THREE.Vector3(0, 0, 0.5);
@@ -262,6 +268,15 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
   }
 
   function rebuildModels() {
+    const { objects, picked } = sceneData?.engineering || {};
+    if (objects !== lastObjects || picked !== lastPicked) {
+      clearGroup(workcell);
+      objects?.forEach((obj, i) => {
+        if (obj.visible) workcell.add(StudioModels.buildWorkpiece(obj, i, i === picked));
+      });
+      lastObjects = objects;
+      lastPicked = picked;
+    }
     clearGroup(modelGroup);
     if (!sceneData || particleParts) return;
     const opts = { theme: currentTheme, effector: currentEffector };
@@ -278,8 +293,9 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
   function rebuildParticles() {
     clearGroup(particleGroup);
     const hasParticles = Boolean(particleParts);
-    stageDisc.visible = !hasParticles;
-    groundPlane.visible = !hasParticles;
+    const table = sceneData?.engineering?.objects.some(item => item.visible && item.kind === 'table');
+    stageDisc.visible = !hasParticles && !table;
+    groundPlane.visible = !hasParticles && !table;
     if (!particleParts) return;
     const light = currentTheme === 'light';
     const isolatedActive = Boolean(particleIsolated && inspected);
@@ -516,7 +532,9 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
   function updateCameraMatrices(width, height) {
     const aspect = width / Math.max(1, height);
     const { yaw, pitch, zoom, center, radius } = cameraState;
-    const dist = (radius * 2.85) / zoom;
+    const dist = (radius * 2.85) / zoom / Math.min(1, aspect);
+    perspCamera.far = Math.max(8000, dist + 3 * radius);
+    orthoCamera.far = perspCamera.far;
     const cp = Math.cos(pitch), sp = Math.sin(pitch);
     const cx = center[0] + dist * Math.sin(yaw) * cp;
     const cy = center[1] - dist * Math.cos(yaw) * cp;
@@ -527,7 +545,7 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
     perspCamera.lookAt(center[0], center[1], center[2]);
     perspCamera.updateProjectionMatrix();
 
-    const halfH = (radius * 1.15) / zoom;
+    const halfH = (radius * 1.15) / zoom / Math.min(1, aspect);
     orthoCamera.left = -halfH * aspect;
     orthoCamera.right = halfH * aspect;
     orthoCamera.top = halfH;
@@ -604,11 +622,19 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
         }
       }
       if (workspaceData?.points?.length) points.push(...workspaceData.points);
+      for (const obj of sceneData.engineering?.objects || []) if (obj.visible) points.push(...Engineering.corners(obj));
     }
     if (!points.length) return;
     const ranges = [0, 1, 2].map(i => [Math.min(...points.map(p => p[i])), Math.max(...points.map(p => p[i]))]);
     targetCamera.center = ranges.map(([lo, hi]) => (lo + hi) / 2);
-    targetCamera.radius = Math.max(140, Math.hypot(...ranges.map(([lo, hi]) => hi - lo)) * 0.56);
+    if (sceneData.engineering?.objects.some(o => o.visible)) {
+      // A bounding-box diagonal overestimates the extent of a sparse arm and its reach cloud.
+      const [cx, cy, cz] = targetCamera.center;
+      const radius = points.reduce((r, [x,y,z]) => Math.max(r, Math.hypot(x-cx, y-cy, z-cz)), 0);
+      targetCamera.radius = Math.max(140, radius * 1.13);
+    } else {
+      targetCamera.radius = Math.max(140, Math.hypot(...ranges.map(([lo, hi]) => hi - lo)) * 0.56);
+    }
     targetCamera.zoom = 1;
     if (animate) {
       animateCameraToTarget();
@@ -622,6 +648,9 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
   }
 
   function update(result, shouldFit = false, selection = '', reachable = null, particle = null) {
+    const workspaceChanged = workspaceData !== reachable || Boolean(particleParts) !== Boolean(particle);
+    const gridChanged = sceneData?.engineering?.objects !== result.engineering?.objects
+      || Boolean(particleParts) !== Boolean(particle) || particleStyle !== (particle?.style ?? 'surface');
     sceneData = result;
     workspaceData = reachable;
     inspected = selection;
@@ -636,11 +665,11 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
       particleIsolated = false;
     }
     rebuildModels();
-    rebuildWorkspace();
+    if (workspaceChanged) rebuildWorkspace();
     rebuildParticles();
     if (shouldFit) fit(false);
     else {
-      rebuildGrid();
+      if (gridChanged) rebuildGrid();
       renderFrame();
     }
   }
@@ -745,9 +774,9 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
   }
 
   function setEllipsoid(data) {
+    if (!data && !ellipsoidData) return;
     ellipsoidData = data || null;
     rebuildEllipsoid();
-    renderFrame();
   }
 
   function rebuildGizmo() {
@@ -758,11 +787,11 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
   }
 
   function setGizmo(enabled, center, onDrag) {
+    if (!enabled && !gizmoState.enabled) return;
     gizmoState.enabled = Boolean(enabled);
     gizmoState.center = center ? center.slice() : null;
     if (typeof onDrag === 'function') gizmoState.onDrag = onDrag;
     rebuildGizmo();
-    renderFrame();
   }
 
   function rebuildMatrixHighlight() {
@@ -772,6 +801,7 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
   }
 
   function setMatrixHighlight(matrix, mode) {
+    if (!mode && !matrixHighlightState.mode) return;
     matrixHighlightState = { matrix: matrix || null, mode: mode || '' };
     rebuildMatrixHighlight();
     renderFrame();
@@ -1028,9 +1058,13 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
     );
     raycaster.setFromCamera(ndc, activeCamera());
     const targetGroup = particleParts ? particleGroup : modelGroup;
-    const hits = raycaster.intersectObjects(targetGroup.children, true);
+    const hits = raycaster.intersectObjects(particleParts ? targetGroup.children : [targetGroup, workcell], true);
     let hitKey = '';
     for (const hit of hits) {
+      if (hit.object.userData.cellIndex !== undefined) {
+        sceneData.engineering.pick(hit.object.userData.cellIndex);
+        return;
+      }
       if (hit.object?.userData?.pickKey) {
         hitKey = hit.object.userData.pickKey;
         break;
@@ -1281,6 +1315,17 @@ function createCanvasStudioView(canvas, onSelect, onParticleSelect) {
       line(project([tick,-range,0]),project([tick,range,0]),tick===0?'#456c67':gridStroke);
     }
     if (particleParts) ctx.globalAlpha = 1;
+    for (const obj of scene.engineering?.objects || []) {
+      if (!obj.visible) continue;
+      const p = Engineering.corners(obj).map(project);
+      const color = Engineering.materials[obj.material].color;
+      for (let n = 0; n < 4; n++) {
+        line(p[n], p[(n + 1) % 4], color, 1.4);
+        line(p[n + 4], p[(n + 1) % 4 + 4], color, 1.4);
+        line(p[n], p[n + 4], color, 1.4);
+      }
+      label(obj.name, p[4], color);
+    }
     ctx.font='600 11px system-ui, sans-serif';
     const gridLabel=`XY 网格 · ${step} mm`;
     label(gridLabel,[width-ctx.measureText(gridLabel).width-14,height-14]);
@@ -1373,9 +1418,9 @@ function createCanvasStudioView(canvas, onSelect, onParticleSelect) {
         arrow(project(segment.origin),tip,'#f9d586');
       }
       if(segment.type==='P'){
-        const travel=jointRange(segment)+(platform?0:railAllowance);
-        const low=project(add(segment.origin,scale(segment.axis,-travel)));
-        const high=project(add(segment.origin,scale(segment.axis,travel)));
+        const pad = platform ? 0 : railAllowance;
+        const low=project(add(segment.origin,scale(segment.axis,segment.min-pad)));
+        const high=project(add(segment.origin,scale(segment.axis,segment.max+pad)));
         if (platform) {
           line(low,high,'#738fa080',4);
           line(start,moving,'#aec3d4',2);
@@ -1386,7 +1431,8 @@ function createCanvasStudioView(canvas, onSelect, onParticleSelect) {
           circle(start,6,'#294657','#bbcfd9');
         }
       }
-      tube(moving,end,segment.color,platform?6:7,selected);
+      const stock = scene.engineering?.tube;
+      tube(moving,end,stock ? Engineering.materials[stock.material].color : segment.color,platform?6:7,selected);
       if (!platform) {
         const halfLength=segment.type==='P'?carriageHalfLength:rotaryHousingHalfLength;
         const housingStart=project(add(segment.actuator,scale(segment.axis,-halfLength)));
@@ -1446,6 +1492,12 @@ function createCanvasStudioView(canvas, onSelect, onParticleSelect) {
       tag(segment.label,[at[0]+10,at[1]+4],segment.key===inspected);
     }
 
+    const forces = scene.engineering?.arrows;
+    if (forces) {
+      for (const { center } of forces.links) arrow(project(center), project(add(center, [0,0,-43])), '#f5ad31');
+      const mag = Math.hypot(...forces.tipForceN);
+      if (mag > 1e-9) arrow(tip, project(add(forces.tip, scale(forces.tipForceN, 78 / mag))), '#ff526e', 2.2);
+    }
     drawCompass();
 
     function drawCompass() {
@@ -1775,8 +1827,8 @@ function createCanvasStudioView(canvas, onSelect, onParticleSelect) {
     for (const {segments} of scene.chains) {
       for (const segment of segments) {
         if (segment.type !== 'P') continue;
-        const travel = jointRange(segment) + (scene.platform ? 0 : railAllowance);
-        for (const side of [-1,1]) points.push(add(segment.origin,scale(segment.axis,side*travel)));
+        const pad = scene.platform ? 0 : railAllowance;
+        for (const v of [segment.min - pad,segment.max + pad]) points.push(add(segment.origin,scale(segment.axis,v)));
       }
     }
     if (scene.platform) points.push(...scene.platform.outline);
@@ -1790,6 +1842,7 @@ function createCanvasStudioView(canvas, onSelect, onParticleSelect) {
       }
     }
     if (workspace) points.push(...workspace.points);
+    for (const obj of scene.engineering?.objects || []) if (obj.visible) points.push(...Engineering.corners(obj));
     fitPoints(points);
   }
 

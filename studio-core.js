@@ -503,7 +503,7 @@ const RobotStudio = (() => {
 
     const tEnd = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
     return {
-      values: joints.map(j => Number(j.value.toFixed(2))),
+      values: joints.map(j => j.value),
       position: pos,
       error: err,
       converged: err <= tol,
@@ -513,6 +513,6 @@ const RobotStudio = (() => {
     };
   }
 
-  return { evaluate, pose, workspace, jointRange, jointBounds, closureTolerance, alignRigid, forward, point, position, add, subtract, scale, dot, manipulabilityEllipsoid, solveSerialIK };
+  return { evaluate, pose, workspace, jointRange, jointBounds, closureTolerance, alignRigid, forward, point, position, add, subtract, scale, dot, cross, manipulabilityEllipsoid, solveSerialIK };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = RobotStudio;

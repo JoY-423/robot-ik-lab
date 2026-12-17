@@ -6,9 +6,11 @@
   <meta name="theme-color" content="#080c12">
   <meta name="description" content="配置串联机械臂、Delta 和 Stewart 并联机构，查看三维 PBR 运动、可达空间和位姿。">
   <title>RoboLab 2.0 · 三维机构工作台</title>
+  <link rel="icon" href="assets/robolab.svg" type="image/svg+xml">
   <link rel="stylesheet" href="tokens.css">
   <link rel="stylesheet" href="studio.css">
   <link rel="stylesheet" href="workbench.css">
+  <link rel="stylesheet" href="engineering.css">
   <script src="lab-state.js" defer></script>
   <script src="ik-core.js" defer></script>
   <script src="studio-core.js" defer></script>
@@ -19,6 +21,9 @@
   <script src="studio-models.js" defer></script>
   <script src="urdf-core.js" defer></script>
   <script src="studio-presets.js" defer></script>
+  <script src="engineering-core.js" defer></script>
+  <script src="studio-command.js" defer></script>
+  <script src="engineering-ui.js" defer></script>
   <script src="studio-view.js" defer></script>
   <script src="studio.js" defer></script>
 </head>
@@ -67,9 +72,92 @@
           <button type="button" data-topology="stewart" aria-pressed="false">Stewart 六足</button>
           <button type="button" data-topology="parallel" aria-pressed="false">闭环误差练习</button>
         </div>
-        <div id="configuration"></div>
-        <p id="joint-budget" class="budget" aria-live="polite"></p>
-        <div id="joint-groups"></div>
+        <div class="eng-tabs" id="design-tabs" role="group" aria-label="串联臂设计">
+          <button type="button" aria-controls="arm-editor" aria-pressed="true">关节参数</button>
+          <button type="button" aria-controls="command-panel" aria-pressed="false">对话建模</button>
+          <button type="button" aria-controls="scene-panel" aria-pressed="false">场景树</button>
+        </div>
+        <div id="arm-editor">
+          <a class="engineering-demo" href="studio.html?example=workcell" target="_blank" rel="noopener" id="open-workcell">
+            <span>五轴装配工位 <small>静载 · 孪生回放</small></span><span aria-hidden="true">↗</span>
+          </a>
+          <div id="configuration"></div>
+          <p id="joint-budget" class="budget" aria-live="polite"></p>
+          <div id="joint-groups"></div>
+        </div>
+        <section class="eng" id="command-panel" aria-label="离线中文建模" hidden>
+          <div class="eng-head"><h3>对话建模</h3><span class="eng-tag">本机解析</span></div>
+          <p class="hint">输入中文指令，按回车应用到当前场景。支持串联臂、工作台、方块和圆柱。</p>
+          <div id="command-feed" role="log" aria-label="建模对话" aria-live="polite"></div>
+          <form id="command-form">
+            <textarea id="command-text" rows="3" maxlength="360" required aria-label="建模指令" placeholder="生成六轴机械臂，末端负载 2 kg"></textarea>
+            <div class="eng-pair"><button type="button" id="command-undo" disabled>撤销上一步</button><button type="submit" class="eng-primary">应用指令 ↵</button></div>
+          </form>
+          <h4>试一试 · 点击填入</h4>
+          <div id="command-examples">
+            <button type="button">生成六轴机械臂，末端负载 2 kg</button>
+            <button type="button">生成 RZ-RY-PZ 三轴机械臂，杆长 100、150、60 mm</button>
+            <button type="button">添加 650×450×200 的钢制工作台</button>
+            <button type="button">再加一个直径 60 高 85 的圆柱工件</button>
+            <button type="button">把它向右移动 50 mm</button>
+            <button type="button">把第二根连杆改成 180 mm</button>
+            <button type="button">J2 限位 -90 到 60 度</button>
+            <button type="button">连杆改成碳钢，末端负载 500 g</button>
+          </div>
+          <p class="hint">“它”指上次选中的场景物体。生成新机械臂会替换当前串联臂，保留台面和工件。</p>
+        </section>
+        <section class="eng" id="scene-panel" aria-label="场景树与文件" hidden>
+          <div class="eng-head"><h3>场景文件</h3><span class="eng-tag">本机读写</span></div>
+          <div class="eng-pair">
+            <button type="button" id="scene-save" class="eng-primary">保存场景</button>
+            <button type="button" id="scene-open">打开场景</button>
+            <button type="button" id="scene-urdf">导入 URDF</button>
+            <button type="button" id="scene-stl">导入 STL</button>
+          </div>
+          <input id="scene-file" type="file" hidden accept=".json">
+          <input id="stl-file" type="file" hidden accept=".stl">
+          <p class="hint">场景含串联臂、限位、工件、静载设置和已加载的关节记录。STL 默认按毫米读取。</p>
+          <details id="import-examples">
+            <summary>下载三轴工位练习文件</summary>
+            <p class="hint">从普通串联臂开始，导入机械臂，添加工作台，再导入轴套。到右侧「孪生回放」加载模拟记录。</p>
+            <div class="eng-triple">
+              <a href="examples/workcell.urdf" download>机械臂 URDF</a>
+              <a href="examples/flanged-bushing.stl" download>轴套 STL</a>
+              <a href="examples/workcell.csv" download>记录 CSV</a>
+            </div>
+          </details>
+          <p class="eng-message" id="scene-message" role="status"></p>
+          <div class="eng-head"><h3>场景树</h3><span id="scene-count"></span></div>
+          <div id="scene-tree" aria-label="场景对象"></div>
+          <div class="eng-triple" id="add-shapes">
+            <button type="button" data-shape="table">＋工作台</button>
+            <button type="button" data-shape="box">＋方块</button>
+            <button type="button" data-shape="cylinder">＋圆柱</button>
+          </div>
+          <form id="part-form" hidden>
+            <div class="eng-head"><h3>对象属性</h3><button type="button" id="part-delete" class="ghost-btn">移除</button></div>
+            <label>名称<input type="text" id="part-name" maxlength="80" required></label>
+            <div class="eng-pair">
+              <label>外观材质<select id="part-material"></select></label>
+              <label>绕 Z 轴 / °<input type="number" id="part-yaw" step="any" required></label>
+            </div>
+            <h4>底面中心 · 基座系 / mm</h4>
+            <div class="eng-triple">
+              <label>X<input type="number" id="part-x" step="any" required></label>
+              <label>Y<input type="number" id="part-y" step="any" required></label>
+              <label>Z<input type="number" id="part-z" step="any" required></label>
+            </div>
+            <div class="eng-triple" id="part-dimensions">
+              <label><span id="part-size-label">长 / mm</span><input type="number" id="part-width" step="any" required></label>
+              <label id="part-depth-field">宽 / mm<input type="number" id="part-depth" step="any"></label>
+              <label>高 / mm<input type="number" id="part-height" step="any" required></label>
+            </div>
+            <label id="part-scale-field" hidden>STL 缩放倍数<input type="number" id="part-scale" step="any"></label>
+            <p class="hint" id="part-info"></p>
+            <div class="eng-pair"><button type="button" id="part-visibility">隐藏</button><button type="submit" class="eng-primary">更新对象</button></div>
+          </form>
+        </section>
+        <p class="hint eng-message" id="scene-note" hidden></p>
       </section>
 
       <figure class="panel viewport" aria-labelledby="view-title">
@@ -110,6 +198,12 @@
           </div>
         </div>
         <div class="canvas-stage">
+          <div id="replay-hud" hidden>
+            <button type="button" id="replay-toggle">播放记录</button>
+            <span id="replay-source"></span>
+            <output id="replay-clock"></output>
+            <div id="replay-meter"></div>
+          </div>
           <div id="telemetry-hud" class="telemetry-hud" aria-live="off">
             <span id="hud-mode-badge" class="hud-badge">FK 正解</span>
             <span id="hud-engine-badge" class="hud-engine"></span>
@@ -190,6 +284,12 @@
           <div class="axis-y"><span>Y <small>mm</small></span><strong id="position-y">—</strong></div>
           <div class="axis-z"><span>Z <small>mm</small></span><strong id="position-z">—</strong></div>
         </div>
+        <div class="eng-tabs" id="analysis-tabs" role="group" aria-label="工程分析">
+          <button type="button" aria-controls="pose-info" aria-pressed="true">位姿详情</button>
+          <button type="button" aria-controls="load-panel" aria-pressed="false">静载分析</button>
+          <button type="button" aria-controls="track-panel" aria-pressed="false">孪生回放</button>
+        </div>
+        <div id="pose-info">
         <section class="position-compare" aria-label="比较两次位置">
           <div class="compare-actions">
             <button type="button" id="record-position">记录当前位置</button>
@@ -232,6 +332,68 @@
           <input type="file" id="urdf-file-input" accept=".urdf,.xml" hidden>
           <button type="button" id="open-in-ik" class="handoff-btn">在逆运动学中求解 →</button>
         </div>
+        </div>
+        <section id="load-panel" class="eng" aria-label="串联臂静载分析" hidden>
+          <div class="eng-head" id="load-total"><span id="density"></span><strong id="arm-mass"></strong></div>
+          <table id="load-results">
+            <caption>各轴静态保持力矩 / 推力</caption>
+            <thead><tr><th>轴</th><th>自重</th><th>末端</th><th>合计</th></tr></thead>
+            <tbody id="load-rows"></tbody>
+          </table>
+          <p class="hint" id="load-legend"><i></i> 连杆重力　<i></i> 末端合力　箭头仅示方向</p>
+          <div class="eng-head"><h3>等截面圆管</h3><span class="eng-tag">静力平衡</span></div>
+          <form id="load-form">
+            <div class="eng-pair">
+              <label>连杆材质<select id="stock"></select></label>
+              <label>末端负载 / kg<input type="number" id="payload" step="any" min="0" required></label>
+              <label>外径 / mm<input type="number" id="diameter" step="any" required></label>
+              <label>壁厚 / mm<input type="number" id="wall" step="any" required></label>
+            </div>
+            <h4>额外末端力 · 基座系 / N</h4>
+            <div class="eng-triple">
+              <label>Fx<input type="number" id="force-x" step="any" required></label>
+              <label>Fy<input type="number" id="force-y" step="any" required></label>
+              <label>Fz<input type="number" id="force-z" step="any" required></label>
+            </div>
+            <p id="load-error" class="eng-message" role="status"></p>
+            <div class="eng-pair">
+              <button type="button" id="load-arrows" aria-pressed="true">力向量</button>
+              <button type="submit" class="eng-primary">应用参数</button>
+            </div>
+          </form>
+          <p class="hint">正值沿关节正向。仅计均匀圆管、指定负载和额外末端力，不含电机、夹具自重、摩擦、惯性与接触。场景工件不自动计入载荷。</p>
+          <button type="button" id="load-export">导出静载报告</button>
+        </section>
+        <section id="track-panel" class="eng" aria-label="数字孪生关节记录回放" hidden>
+          <div class="eng-head"><h3>数字孪生</h3><span class="eng-tag">离线记录</span></div>
+          <p class="hint">按时间戳线性插值，同步关节、位姿和静载读数。仅读取本地数据，不连接或控制实机。</p>
+          <div class="eng-pair">
+            <button type="button" id="track-example">载入示例</button>
+            <button type="button" id="track-import" class="eng-primary">导入 CSV</button>
+          </div>
+          <input type="file" id="track-file" accept=".csv" hidden>
+          <p class="eng-message" id="track-message" role="status"></p>
+          <div id="track-player" hidden>
+            <div class="eng-head"><label>曲线 <select id="track-channel"></select></label><output id="track-value"></output></div>
+            <p id="track-span" class="hint"></p>
+            <svg id="track-plot" viewBox="0 0 260 96" preserveAspectRatio="none" role="img" aria-label="所选关节随时间的变化">
+              <path class="trace-grid" d="M0 24H260 M0 48H260 M0 72H260 M65 0V96 M130 0V96 M195 0V96"/>
+              <path id="track-path"/><path id="track-cursor" d="M0 0V96"/>
+            </svg>
+            <input type="range" min="0" step="any" id="track-progress" aria-label="关节记录回放进度">
+            <div class="eng-head"><output id="track-time"></output><span id="track-state"></span></div>
+            <div class="eng-triple">
+              <button type="button" id="track-play" class="eng-primary">播放</button>
+              <button type="button" id="track-rewind">回起点</button>
+              <select id="track-rate" aria-label="关节记录倍速"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option></select>
+            </div>
+            <button type="button" id="track-remove" class="ghost-btn">卸载记录</button>
+          </div>
+          <h4>当前构型的 CSV 表头</h4>
+          <code id="track-header"></code>
+          <p class="hint">首列为秒或 time_ms 毫秒。各轴按顺序填写，R 用度，P 用毫米。限位外的记录会被拒绝。</p>
+          <button type="button" id="track-template">下载当前构型的示例 CSV</button>
+        </section>
         <p id="export-status" class="hint" role="status"></p>
       </aside>
     </div>

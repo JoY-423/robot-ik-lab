@@ -497,6 +497,90 @@ const StudioModels = (() => {
     return g;
   }
 
+  function stockMaterial(id) {
+    const stock = Engineering.materials[id];
+    return new THREE.MeshStandardMaterial({
+      color: new THREE.Color(stock.color).convertSRGBToLinear(), metalness: stock.metal, roughness: 0.5,
+      envMapIntensity: 0.58, side: THREE.DoubleSide
+    });
+  }
+
+  function buildWorkpiece(item, index, selected) {
+    const group = new THREE.Group();
+    group.position.set(...item.pos);
+    group.rotation.z = item.yaw * Math.PI / 180;
+    const [w, d, h] = item.size;
+    const surface = stockMaterial(item.material);
+    function addMesh(geometry, material, x, y, z) {
+      const part = new THREE.Mesh(geometry, material);
+      part.position.set(x, y, z);
+      part.castShadow = part.receiveShadow = true;
+      part.userData.cellIndex = index;
+      group.add(part);
+      return part;
+    }
+    if (item.kind === 'table') {
+      surface.roughness = 0.68;
+      surface.envMapIntensity = 0.32;
+      const dark = new THREE.MeshStandardMaterial({ color: 0x0a131e, metalness: 0.6, roughness: 0.48, envMapIntensity: 0.3 });
+      const pad = Math.min(32, w / 7, d / 7);
+      const top = Math.min(20, h / 4);
+      const frame = Math.min(24, w / 8, d / 8, h / 5);
+      addMesh(new THREE.BoxGeometry(w, d, top), surface, 0, 0, h - top / 2);
+      const slots = Math.max(3, Math.min(19, 2 * Math.floor(d / 94) + 1));
+      for (let s = 1; s < slots; s++) {
+        addMesh(new THREE.BoxGeometry(w * 0.99, Math.min(3.4, d / 24), 0.8), dark, 0, d * (s / slots - 0.5), h);
+      }
+      for (const side of [-1, 1]) {
+        const x = side * (w / 2 - pad), y = side * (d / 2 - pad);
+        addMesh(new THREE.BoxGeometry(w - 2 * pad, frame, frame), dark, 0, y, h - top - frame / 2);
+        addMesh(new THREE.BoxGeometry(frame, d - 2 * pad, frame), dark, x, 0, h - top - frame / 2);
+        for (const sign of [-1, 1]) {
+          addMesh(new THREE.BoxGeometry(frame, frame, h - top), surface, x, y * sign, (h - top) / 2);
+          addMesh(new THREE.BoxGeometry(frame * 1.25, frame * 1.25, frame / 3), dark, x, y * sign, frame / 6);
+          const bolt = addMesh(new THREE.CylinderGeometry(frame / 5, frame / 5, 1, 6), dark, x, y * sign, h);
+          bolt.rotation.x = Math.PI / 2;
+        }
+      }
+    } else if (item.kind === 'cylinder') {
+      addMesh(new THREE.CylinderGeometry(w / 2, w / 2, h, 64), surface, 0, 0, h / 2).rotation.x = Math.PI / 2;
+    } else if (item.kind === 'stl') {
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(item.vertices, 3));
+      geometry.computeVertexNormals();
+      addMesh(geometry, surface, 0, 0, 0).scale.setScalar(item.scale);
+    } else {
+      addMesh(new THREE.BoxGeometry(w, d, h), surface, 0, 0, h / 2);
+    }
+    if (selected) {
+      const extents = new THREE.BoxGeometry(w + 2, d + 2, h + 2);
+      const outline = new THREE.LineSegments(new THREE.EdgesGeometry(extents),
+        new THREE.LineBasicMaterial({ color: 0x2dd4bf, transparent: true, opacity: 0.9, depthTest: false }));
+      extents.dispose();
+      outline.position.z = h / 2;
+      outline.renderOrder = 9;
+      group.add(outline);
+    }
+    return group;
+  }
+
+  function showLoads(root, stats) {
+    const draw = (pos, force, length, color) => {
+      const direction = new THREE.Vector3(...force);
+      if (direction.length() < 1e-9) return;
+      const arrow = new THREE.ArrowHelper(direction.normalize(), new THREE.Vector3(...pos), length, color, 13, 9);
+      for (const mesh of arrow.children) {
+        mesh.material.depthTest = false;
+        mesh.material.toneMapped = false;
+        mesh.material.transparent = true;
+        mesh.renderOrder = 10;
+      }
+      root.add(arrow);
+    };
+    for (const link of stats.links) draw(link.center, [0, 0, -1], 43, 0xf5ad31);
+    draw(stats.tip, stats.tipForceN, 78, 0xff526e);
+  }
+
   function buildSerialAndParallel(scene, mats, inspected, options = {}) {
     const root = new THREE.Group();
     const { add, subtract, scale, jointBounds, closureTolerance, position } = RobotStudio;
@@ -504,9 +588,13 @@ const StudioModels = (() => {
     const openLoop = platform && platform.maximumError > closureTolerance;
     const feet = platform ? scene.chains.map(chain => chain.segments[0].origin) : [[0, 0, 0]];
     const effectorType = options.effector || 'gripper';
+    const tube = scene.engineering?.tube;
+    const bodyMaterial = tube ? stockMaterial(tube.material) : mats.shell;
 
+    const mounted = scene.engineering?.objects.some(o => o.kind === 'table' && o.visible
+      && Math.abs(o.pos[2] + o.size[2] + Engineering.pedestalHeight) < 0.001);
     feet.forEach(origin => {
-      root.add(makeBoltedPedestal(origin, platform ? 22 : 36, 15, mats));
+      root.add(makeBoltedPedestal(origin, platform ? 22 : 36, mounted ? Engineering.pedestalHeight : 15, mats));
     });
 
     scene.chains.forEach((chain, groupIdx) => {
@@ -600,10 +688,9 @@ const StudioModels = (() => {
         const linkVec = subtract(segment.end, segment.actuator);
         const linkLen = Math.hypot(linkVec[0], linkVec[1], linkVec[2]);
         if (linkLen > 2) {
-          const rStart = (platform ? 7.2 : 11.8) * taper;
-          const rEnd = rStart * 0.80;
-          // Main ceramic-white clearcoat tapered barrel
-          partGroup.add(makeCylinderBetween(segment.actuator, segment.end, rEnd, rStart, mats.shell, 26));
+          const rStart = tube ? tube.diameter / 2 : (platform ? 7.2 : 11.8) * taper;
+          const rEnd = tube ? rStart : rStart * 0.80;
+          partGroup.add(makeCylinderBetween(segment.actuator, segment.end, rEnd, rStart, bodyMaterial, 26));
 
           // Machined collar rings near both ends of the link
           if (linkLen > 26) {
@@ -676,6 +763,7 @@ const StudioModels = (() => {
     const tipPos = position(scene.matrix);
     const reference = platform && (openLoop || !platform.fullOrientation);
     if (!reference) root.add(makeAxisTriad(scene.matrix, 42));
+    if (scene.engineering?.arrows) showLoads(root, scene.engineering.arrows);
     root.add(makeDropLine(tipPos, options.theme));
     return root;
   }
@@ -986,6 +1074,7 @@ const StudioModels = (() => {
   return {
     createSoftboxEnv,
     createMaterials,
+    buildWorkpiece,
     buildSerialAndParallel,
     buildDelta,
     buildStewart,

@@ -245,6 +245,7 @@
 
   function startDemoMotion() {
     if (demoMotionFrame !== undefined || particleMode || topology === 'parallel') return;
+    engineering.interrupt();
     if (!trailEnabled) {
       trailEnabled = true;
       $('trail-toggle')?.setAttribute('aria-pressed', 'true');
@@ -285,6 +286,7 @@
   }
 
   function handleGizmoDrag(nextTarget) {
+    engineering.interrupt();
     if (topology === 'serial' && typeof RobotStudio.solveSerialIK === 'function') {
       const solved = RobotStudio.solveSerialIK(model, nextTarget, { method: ikSolverMethod, maxIter: ikSolverMethod === 'ccd' ? 32 : 26, tolerance: 0.35 });
       if (solved) lastIkStats = solved;
@@ -336,6 +338,7 @@
   }
 
   function renderView(result, fit, deferWorkspace = false) {
+    engineering.sync(topology === 'serial', result, currentReport, particleMode);
     $('inspect-bar').hidden = particleMode || Boolean(result.mechanism);
     const effectorSelect = $('effector-select');
     if (effectorSelect) effectorSelect.hidden = particleMode || topology !== 'serial';
@@ -399,7 +402,7 @@
     // Sync Matrix Column Highlight
     view.setMatrixHighlight?.(activeMatrixCol && currentReport?.transform ? currentReport.transform : null, activeMatrixCol);
     $('view-help').textContent = (particleMode ? '点击粒子或下拉选部件，可仅看此件或剖切扫描。视图操作不改计算与导出。'
-      : result.mechanism ? '' : '点击关节查看数据。') + '左键拖动旋转，右键或 Shift+拖动平移，滚轮或双指缩放。';
+      : result.mechanism ? '' : result.engineering?.objects.length ? '点击工件编辑属性。' : '点击关节查看数据。') + '左键拖动旋转，右键或 Shift+拖动平移，滚轮或双指缩放。';
     const workspace = visibleWorkspace(deferWorkspace);
     if (!particleMode) {
       view.update(result, fit, inspected, workspace);
@@ -489,7 +492,7 @@
       }).join('')}</div><button type="button" class="demo-trigger" data-action="stewart-cut-demo">六支链剖切示例</button>`;
       return;
     }
-    const open = preserveGroups ? [...groups.querySelectorAll('details[open]')].map(el => el.dataset.group) : [];
+    const open = preserveGroups ? [...groups.querySelectorAll('.group[open]')].map(el => el.dataset.group) : [];
     const spare = maximumJoints - countJoints();
     $('joint-budget').textContent = `活动关节 ${countJoints()} / ${maximumJoints}`;
     config.innerHTML = model.topology === 'serial'
@@ -523,6 +526,8 @@
 
   function jointMarkup(joint, group, label, index) {
     const fieldLabel = `${label} J${index + 1}`;
+    const [lo, hi] = jointBounds(joint);
+    const unit = joint.type === 'R' ? '°' : 'mm';
     const axisOptions = ['X', 'Y', 'Z'].map(axis =>
       `<option value="${axis}" ${joint.axis === axis ? 'selected' : ''}>${axis} 轴</option>`).join('');
     return `<div class="joint ${inspected === `${group}:${index}` ? 'is-inspected' : ''}" data-group="${group}" data-index="${index}">
@@ -539,7 +544,18 @@
       </label>
       ${group === 'wrist' ? `<label class="length">连杆长度 mm
         <input type="number" aria-label="${fieldLabel} 连杆长度" data-action="length" min="20" max="250" step="any" value="${joint.length}">
-      </label>` : ''}
+      </label>
+      <details class="joint-bounds">
+        <summary>限位　${+lo.toFixed(4)} 至 ${+hi.toFixed(4)} ${unit}</summary>
+        <div class="eng-triple">
+          <label>下限 ${unit}<input type="number" aria-label="${fieldLabel} 下限" data-limit="min" value="${lo}" step="any"></label>
+          <label>上限 ${unit}<input type="number" aria-label="${fieldLabel} 上限" data-limit="max" value="${hi}" step="any"></label>
+          <button type="button" data-action="set-bounds">应用</button>
+        </div>
+        ${joint.effort ? `<p class="hint">URDF 驱动力上限 ${joint.effort} ${joint.type === 'R' ? 'N·m' : 'N'}</p>` : ''}
+        ${joint.velocity ? `<p class="hint">URDF 速度上限 ${joint.velocity} ${joint.type === 'R' ? 'rad/s' : 'm/s'}</p>` : ''}
+        <p class="eng-message" role="status"></p>
+      </details>` : ''}
     </div>`;
   }
 
@@ -747,6 +763,8 @@
   function applyStructure(event) {
     const { action, group } = event.target.dataset;
     if (action !== 'branch-count' && action !== 'joint-count') return;
+    engineering.interrupt();
+    stopDemoMotion();
     markCustomPreset('当前为自定义修改后的机构参数。');
     const count = Number(event.target.value);
     const focusId = event.target.id;
@@ -767,6 +785,8 @@
   function applyJointValue(event) {
     const { action } = event.target.dataset;
     if (action !== 'value') return;
+    engineering.interrupt();
+    if (demoMotionFrame !== undefined) stopDemoMotion();
     const row = event.target.closest('.joint');
     const joint = jointsFor(row.dataset.group)[Number(row.dataset.index)];
     joint.value = Number(event.target.value);
@@ -780,6 +800,8 @@
     const field = event.target;
     const { action } = field.dataset;
     if (!['type', 'axis', 'length'].includes(action)) return;
+    engineering.interrupt();
+    stopDemoMotion();
     markCustomPreset('当前为自定义修改后的机构参数。');
     const row = field.closest('.joint');
     const joint = jointsFor(row.dataset.group)[Number(row.dataset.index)];
@@ -791,6 +813,8 @@
       if (action === 'type') {
         delete joint.min;
         delete joint.max;
+        delete joint.effort;
+        delete joint.velocity;
         joint.value = 0;
       }
       renderConfiguration();
@@ -798,6 +822,34 @@
     }
     renderPose(action === 'length' || workspaceVisible);
   }
+
+  groups.addEventListener('click', event => {
+    if (event.target.dataset.action !== 'set-bounds') return;
+    const row = event.target.closest('.joint');
+    const index = Number(row.dataset.index);
+    const joint = model.wrist[index];
+    const min = row.querySelector('[data-limit="min"]').valueAsNumber;
+    const max = row.querySelector('[data-limit="max"]').valueAsNumber;
+    const note = row.querySelector('.eng-message');
+    const before = joint.value;
+    const value = Math.min(max, Math.max(min, before));
+    try {
+      Engineering.validateArm(model.wrist.map((j, i) => i === index ? { ...j, min, max, value } : j));
+    } catch (error) {
+      note.dataset.error = 'true';
+      note.textContent = error.message;
+      return;
+    }
+    engineering.interrupt();
+    stopDemoMotion();
+    Object.assign(joint, { min, max, value });
+    row.querySelector('summary').textContent = `限位　${+min.toFixed(4)} 至 ${+max.toFixed(4)} ${joint.type === 'R' ? '°' : 'mm'}`;
+    updateSlider(row.querySelector('[data-action="value"]'), joint);
+    note.dataset.error = 'false';
+    note.textContent = before === value ? '限位已更新' : `已将当前关节量调整至 ${measure(joint)}`;
+    markCustomPreset('已修改关节限位。可达空间与求解器使用新范围。');
+    renderPose(true);
+  });
 
   function applyStewartCutDemo(event) {
     stopCutScan();
@@ -863,6 +915,7 @@
   });
 
   $('effector-select')?.addEventListener('change', event => {
+    engineering.interrupt();
     view.setEffector?.(event.target.value);
   });
 
@@ -1065,6 +1118,8 @@
     renderPose(false, true);
   });
   $('zero').addEventListener('click', () => {
+    engineering.interrupt();
+    stopDemoMotion();
     const mechanism = mechanisms[topology];
     if (mechanism) {
       mechanism.values = mechanism.home.slice();
@@ -1182,6 +1237,7 @@
     presetSelect.addEventListener('change', () => {
       const preset = StudioPresets.get(presetSelect.value);
       if (!preset) return;
+      engineering.interrupt();
       stopCutScan();
       stopDemoMotion();
       view.clearTrail?.();
@@ -1279,37 +1335,76 @@
     $('urdf-file-input')?.click();
   });
 
+  function replaceArm(joints, effector, note) {
+    stopCutScan();
+    stopDemoMotion();
+    view.clearTrail?.();
+    topology = 'serial';
+    model = configurations.serial;
+    model.wrist = joints;
+    inspected = particlePart = '';
+    referencePosition = lastIkStats = null;
+    particleIsolated = false;
+    $('effector-select').value = effector;
+    view.setEffector?.(effector);
+    markCustomPreset(note);
+    renderConfiguration(false);
+    renderPose(true);
+  }
+
+  const engineering = createEngineeringUI({
+    getJoints: () => configurations.serial.wrist,
+    replaceArm, render: renderPose, stopDemo: stopDemoMotion, download, engine: view.engine,
+    clearTrail: () => view.clearTrail?.(),
+    setPose(values) {
+      lastIkStats = null;
+      model.wrist.forEach((joint, i) => {
+        joint.value = values[i];
+        updateSlider(groups.querySelector(`.joint[data-group="wrist"][data-index="${i}"] [data-action="value"]`), joint);
+      });
+      renderPose(false, true);
+    }
+  });
+
   $('urdf-file-input')?.addEventListener('change', event => {
     const file = event.target.files?.[0];
     if (!file || typeof URDFCore === 'undefined') return;
+    event.target.value = '';
+    if (file.size > 5 * 1024 * 1024) {
+      engineering.urdfStatus('URDF 文件上限为 5 MB', true);
+      return;
+    }
     const reader = new FileReader();
+    reader.onerror = () => engineering.urdfStatus('无法读取 URDF 文件', true);
     reader.onload = () => {
-      const parsed = URDFCore.parse(String(reader.result || ''));
-      if (!parsed.ok) {
-        $('export-status').textContent = `URDF 导入失败：${parsed.error}`;
+      const text = String(reader.result || '');
+      const xml = new DOMParser().parseFromString(text, 'application/xml');
+      if (xml.documentElement.nodeName !== 'robot' || xml.querySelector('parsererror')) {
+        engineering.urdfStatus('URDF 导入失败，请检查 XML 格式和 robot 根节点。', true);
         return;
       }
-      stopCutScan();
-      stopDemoMotion();
-      view.clearTrail?.();
-      topology = 'serial';
-      model = configurations.serial;
-      model.wrist = parsed.joints.map(j => ({ ...j }));
-      inspected = '';
-      referencePosition = null;
-      particlePart = '';
-      particleIsolated = false;
-      lastIkStats = null;
-      const approxHint = parsed.approximated ? '；已按局部 +X 串联连杆模型近似提取轴向与杆长' : '';
-      markCustomPreset(`已导入 URDF「${parsed.name}」（${parsed.joints.length} 个可动关节，含非对称关节限位${approxHint}）。`);
-      $('export-status').textContent = `已导入 ${file.name}（${parsed.joints.length} 轴）`;
-      renderConfiguration(false);
-      renderPose(true);
+      const parsed = URDFCore.parse(text);
+      if (!parsed.ok) {
+        engineering.urdfStatus(`URDF 导入失败，${parsed.error}`, true);
+        return;
+      }
+      engineering.interrupt();
+      let note = `已导入 URDF「${parsed.name}」共 ${parsed.joints.length} 轴。`;
+      if (parsed.approximated) note += '轴向与杆长按局部 +X 模型近似。';
+      if (parsed.defaults.length) note += `J${parsed.defaults.join('、J')} 缺失的限位采用默认值。`;
+      if (parsed.reversed.length) note += `J${parsed.reversed.join('、J')} 负轴已换向，导入 CSV 前请将对应列取反。`;
+      replaceArm(parsed.joints, $('effector-select').value, note);
+      engineering.urdfStatus(`已导入 ${file.name}（${parsed.joints.length} 轴）`);
     };
     reader.readAsText(file);
-    event.target.value = '';
   });
 
-  renderConfiguration(false);
-  renderPose(true);
+  if (!incomingHandoffNote && new URLSearchParams(location.search).get('example') === 'workcell') {
+    workspaceVisible = false;
+    $('workspace-toggle').setAttribute('aria-pressed', 'false');
+    engineering.demo();
+  } else {
+    renderConfiguration(false);
+    renderPose(true);
+  }
 })();

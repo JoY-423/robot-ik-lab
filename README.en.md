@@ -4,9 +4,15 @@
 
 Configure serial and parallel robots in your browser, inspect forward and inverse kinematics, manipulability, and joint-limited trajectories. The project pairs a **3D Mechanism Workbench (PBR Studio)** with an **Inverse Kinematics Lab**, supports **Deep Space Dark / Publication Light** themes, bundles all dependencies locally for offline use, and lets you hand off serial arm configurations between workbenches in one click.
 
-[Open the 3D Mechanism Workbench](https://joy-423.github.io/robot-ik-lab/studio.html) · [Open the Inverse Kinematics Lab](https://joy-423.github.io/robot-ik-lab/)
+[Five-axis workcell demo](https://joy-423.github.io/robot-ik-lab/studio.html?example=workcell) · [Open the 3D Mechanism Workbench](https://joy-423.github.io/robot-ik-lab/studio.html) · [Open the Inverse Kinematics Lab](https://joy-423.github.io/robot-ik-lab/)
 
-### Classroom demo
+## Classroom demo
+
+Open the [five-axis workcell](https://joy-423.github.io/robot-ik-lab/studio.html?example=workcell) and select **播放记录** (play recording) below the viewport. The eight-second simulation contains 65 samples. Observe the holding torque of J2 and the thrust of J4 on the right. Pause, change the link material from aluminum to carbon steel, then choose **应用参数** (apply). Compare the self-weight and tool-load columns. The demo runs without a hardware connection.
+
+![Five-axis workcell with a scene tree, static loads and simulated playback](assets/studio-engineering.png)
+
+### Other experiments
 
 Open the [3D Mechanism Workbench](https://joy-423.github.io/robot-ik-lab/studio.html) in a desktop browser. No account or installation is required. Enable WebGL for 3D dragging, manipulability ellipsoids, and PNG export. The interface uses Chinese labels.
 
@@ -15,6 +21,51 @@ Open the [3D Mechanism Workbench](https://joy-423.github.io/robot-ik-lab/studio.
 3. Open the [Inverse Kinematics Lab](https://joy-423.github.io/robot-ik-lab/) with the default link lengths and joint limits. Enter `X = −78.044 mm` and `Y = 225.753 mm`. Branch A exceeds the first joint's limit. **自动选解** (auto-select) chooses branch B, which allows playback.
 
 For offline use, extract the repository and open `studio.html` or `index.html` in a browser. The project includes [Three.js r147 and its license](vendor/three-LICENSE.txt).
+
+## Serial-arm engineering tools
+
+### Build a workcell with Chinese commands
+
+Choose **串联机械臂 → 对话建模** (serial arm → modeling chat). Enter the commands below one at a time. Press Enter to apply each one. The browser uses a local rule-based parser for supported objects and parameters. It requires no external model, account, or key. Out-of-range input leaves the scene unchanged. **撤销上一步** restores the state before the previous modeling command.
+
+| Example input | What to look for |
+| --- | --- |
+| `生成 RZ-RY-PZ 三轴机械臂，杆长 100、150、60 mm` | Revolute joints about local Z and Y followed by translation along local Z. Also try `生成六轴机械臂` or `生成 SCARA 机械臂`. |
+| `把第二根连杆改成 180 mm，J2 限位 -90 到 60 度` | Set link 2 to 180 mm and restrict J2 to −90° through 60°. The workspace and solver share these bounds. |
+| `添加 650×450×200 的钢制工作台` | Add a steel table. Its top sits at Z = −32 mm in the base frame to leave room for the mounting pedestal. |
+| `添加一个直径 60 高 85 的圆柱工件` | Place a cylinder on the table. Box-shaped parts are also available. |
+| `把它向右移动 50 mm，旋转 30 度` | Move the selected object 50 mm along +X and rotate it 30° about Z. |
+| `连杆改成碳钢，末端负载 500 g` | Set carbon steel links and a 500 g payload. Inspect joint holding torques and thrusts. |
+
+### Import and save
+
+**Three-axis exercise**　In the regular workbench, choose **场景树 → 下载三轴工位练习文件** to download the files. Offline, select them from the extracted `examples` folder. Import the [three-axis robot](examples/workcell.urdf), click **＋工作台** to add a table, then import the [flanged bushing](examples/flanged-bushing.stl). Under **孪生回放**, load the [simulated joint recording](examples/workcell.csv). At 3 seconds J3 should be at its upper limit of 60 mm. Save and reopen the scene to check the joints and workpiece position.
+
+- **关节参数** (joint parameters) lets you expand **限位** for each joint and apply new bounds. The interface reports any adjustment to an out-of-range current value.
+- **场景树 → 导入 URDF** (scene tree → import URDF) reads a single chain of up to eight active joints. Radians become degrees and meters become millimeters. Negative axes reverse the mapped bounds. Negate the corresponding original telemetry column too. Supported link lengths are 20–250 mm. The model approximates off-axis and orientation offsets using local +X links. Positive `effort` and `velocity` values are preserved. Missing drive parameters export as zero for classroom exchange.
+- **场景树 → 导入 STL** accepts ASCII and binary STL. The default unit is mm. If the longest dimension is below 2 or above 1200, the importer scales it to 100 mm and prompts you to check. Select an object in the tree or WebGL viewport to change its bottom-center coordinates, Z rotation, material or scale. Limits are 32 MB per STL, 32 objects and 100,000 triangles per scene. Meshes are static geometry, with no inferred joints or automatic payload.
+- **保存场景 / 打开场景** (save/open scene) uses `RoboLab.scene.json`. The file includes the arm, joint positions and bounds, end effector, tables, meshes, static load settings, loaded recording and playback position. Playback reopens paused. Pose JSON is a report only. Parallel mechanisms and particle sections temporarily hide scene objects.
+
+### Joint recording playback
+
+Use **孪生回放** (recording playback) to download a CSV example for the current chain or load your own recording. This example matches the RZ–RY–PZ chain above.
+
+```csv
+time_s,J1_deg,J2_deg,J3_mm
+0,0,-20,0
+0.5,15,-35,20
+2,30,-10,40
+```
+
+Use strictly increasing `time_s` or `time_ms` followed by columns J1 through Jn. Unit suffixes are optional. Angles are in degrees and prismatic displacements in millimeters. The importer checks all 2–50,000 samples against position bounds before linear interpolation. Scrub the timeline, inspect individual joint curves or change playback speed. Reload the recording after changing the mechanism or limits. Playback does not check velocity, acceleration or collisions and sends no hardware commands.
+
+### Static loads
+
+Each link is modeled as a uniform round tube. For outer diameter $D$, wall thickness $t$ and length $L$ in meters, mass is $m=\rho\pi t(D-t)L$. Example densities in kg/m³ are 2700 for [6061 aluminum](https://materialsdata.nist.gov/bitstream/handle/11115/179/Properties%20of%20Wrought%20Aluminum.pdf?isAllowed=y&sequence=3#page=41), 7850 for [carbon steel](https://long-canada.arcelormittal.com/wp-content/uploads/2025/01/ArcelorMittal-EPD_Rebar_MBQ_WireRods_Sept25_2024.pdf#page=7) and 1040 for [ABS](https://matpolymer.com/tds/ABS%20GP22.pdf#page=2). The payload acts at the kinematic tip. Gravity acts along base −Z at [standard gravity](https://physics.nist.gov/cgi-bin/cuu/Value?gn=) of 9.80665 m/s². Optional external forces use base-frame coordinates.
+
+At each joint the calculation includes downstream link weights at their midpoints and the resultant tip force. The holding effort opposes the projected moment about a revolute axis (N·m) or the projected force along a prismatic axis (N). Positive values point along the positive joint axis. Arrows show direction only. See [open-chain statics in Modern Robotics](https://modernrobotics.northwestern.edu/nu-gm-book-resource/5-2-statics-of-open-chains/). For a horizontal 200 mm link along +X rotating about +Y, adding 2 kg at the tip changes holding torque by −3.92266 N·m.
+
+These estimates describe static equilibrium at each pose. The model omits motors, gearboxes, gripper weight, contact, friction and inertial effects. It cannot establish hardware safety, finite-element stress or rated capacity.
 
 ## 3D Mechanism Workbench (`studio.html`)
 
@@ -82,4 +133,4 @@ The planar 2-DOF arm uses a closed-form law-of-cosines solver (including folded 
 node --test
 ```
 
-The 72 automated tests cover serial FK and IK (DLS, CCD, QP), asymmetric workspace limits, quintic motion profiles, straight-line MoveL samples, manipulability ellipsoids, Delta FK and IK, Stewart leg strokes and ball-joint tilt, URDF round trips, precision and malformed workbench links, particle rendering, isolated picking, and section scanning along three axes.
+The 96 automated tests cover kinematics and trajectories, particles, joint limits, precision across pages, Chinese modeling commands, STL and URDF, the three-axis exercise files, scene round trips, CSV interpolation and malformed input, and static equilibrium for mixed revolute and prismatic joints.

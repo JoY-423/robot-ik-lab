@@ -1,0 +1,44 @@
+<?xml version="1.0"?>
+<!-- Classroom RZ-RY-PZ chain. Dimensions in m, angles in rad.
+     Zero drive ratings indicate that no actuator has been specified. -->
+<robot name="RoboLab_RZ_RY_PZ">
+  <link name="base"/>
+  <link name="turret">
+    <visual>
+      <origin xyz="0.05 0 0"/>
+      <geometry><box size="0.1 0.024 0.024"/></geometry>
+    </visual>
+  </link>
+  <joint name="base_yaw" type="revolute">
+    <parent link="base"/><child link="turret"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-2.0943951023931953" upper="2.0943951023931953" effort="0" velocity="0"/>
+  </joint>
+  <link name="arm">
+    <visual>
+      <origin xyz="0.09 0 0"/>
+      <geometry><box size="0.18 0.024 0.024"/></geometry>
+    </visual>
+  </link>
+  <joint name="shoulder_pitch" type="revolute">
+    <parent link="turret"/><child link="arm"/>
+    <origin xyz="0.1 0 0"/><axis xyz="0 1 0"/>
+    <limit lower="-1.5707963267948966" upper="1.0471975511965976" effort="0" velocity="0"/>
+  </joint>
+  <link name="carriage">
+    <visual>
+      <origin xyz="0.03 0 0"/>
+      <geometry><box size="0.06 0.024 0.024"/></geometry>
+    </visual>
+  </link>
+  <joint name="slide" type="prismatic">
+    <parent link="arm"/><child link="carriage"/>
+    <origin xyz="0.18 0 0"/><axis xyz="0 0 1"/>
+    <limit lower="0" upper="0.06" effort="0" velocity="0"/>
+  </joint>
+  <link name="tool"/>
+  <joint name="tool_fixed" type="fixed">
+    <parent link="carriage"/><child link="tool"/>
+    <origin xyz="0.06 0 0"/>
+  </joint>
+</robot>
