@@ -32,7 +32,7 @@ const URDFCore = (() => {
       [x, y] = [c(yaw)*x - s(yaw)*y, s(yaw)*x + c(yaw)*y];
       x += xyz[0]; y += xyz[1]; z += xyz[2];
     }
-    return Math.hypot(x, y, z) * 1000;
+    return [x * 1000, y * 1000, z * 1000];
   }
 
   function parse(xmlText) {
@@ -145,15 +145,19 @@ const URDFCore = (() => {
     const reversed = [];
     const defaults = [];
     for (const j of ordered) {
-      const offAxis = Math.hypot(j.xyz[1], j.xyz[2]) > 1e-4 || j.xyz[0] < -1e-4;
       const hasRpy = Math.hypot(j.rpy[0], j.rpy[1], j.rpy[2]) > 1e-3;
-      if (offAxis || hasRpy) approximated = true;
+      if (hasRpy) approximated = true;
     }
 
     const joints = active.map((j, idx) => {
       const next = active[idx + 1];
       const end = next ? ordered.indexOf(next) : ordered.length - 1;
-      let lengthMm = spanMm(ordered, ordered.indexOf(j), end);
+      const offset = spanMm(ordered, ordered.indexOf(j), end);
+      let lengthMm = Math.hypot(...offset);
+      const direction = dominantAxis(offset);
+      const component = 'XYZ'.indexOf(direction);
+      const aligned = offset[component] > 0 && offset.every((v, i) => i === component || Math.abs(v) < 1e-6);
+      if (!aligned) approximated = true;
       if (lengthMm < 20) {
         approximated = true;
         const hint = linkHints.get(j.child) || 0;
@@ -184,6 +188,7 @@ const URDFCore = (() => {
         ...j.drive,
         type: isP ? 'P' : 'R',
         axis, value,
+        ...(aligned && direction !== 'X' ? { linkAxis: direction } : {}),
         length: lengthMm,
         min: safeMin,
         max: safeMax
@@ -209,6 +214,9 @@ const URDFCore = (() => {
       '  </link>'
     ];
 
+    const offset = (joint, distance) => ['X', 'Y', 'Z'].map(a =>
+      a === (joint?.linkAxis ?? 'X') ? distance : 0).join(' ');
+    const visualRotation = { X: '0 1.5707963267948966 0', Y: '-1.5707963267948966 0 0', Z: '0 0 0' };
     let parentLink = 'base_link';
     joints.forEach((joint, idx) => {
       const linkName = `link_${idx + 1}`;
@@ -226,14 +234,14 @@ const URDFCore = (() => {
       lines.push(
         `  <link name="${linkName}">`,
         '    <visual>',
-        `      <origin xyz="${lenM * 0.5} 0 0" rpy="0 1.5708 0"/>`,
+        `      <origin xyz="${offset(joint, lenM * 0.5)}" rpy="${visualRotation[joint.linkAxis ?? 'X']}"/>`,
         `      <geometry><cylinder radius="0.014" length="${lenM}"/></geometry>`,
         '    </visual>',
         '  </link>',
         `  <joint name="${jointName}" type="${isP ? 'prismatic' : 'revolute'}">`,
         `    <parent link="${parentLink}"/>`,
         `    <child link="${linkName}"/>`,
-        `    <origin xyz="${prevLenM} 0 0" rpy="0 0 0"/>`,
+        `    <origin xyz="${offset(joints[idx - 1], prevLenM)}" rpy="0 0 0"/>`,
         `    <axis xyz="${axisStr}"/>`,
         `    <limit lower="${lower}" upper="${upper}" effort="${joint.effort ?? 0}" velocity="${joint.velocity ?? 0}"/>`,
         '  </joint>'
@@ -248,7 +256,7 @@ const URDFCore = (() => {
         '  <joint name="ee_fixed" type="fixed">',
         `    <parent link="${parentLink}"/>`,
         '    <child link="ee_tip"/>',
-        `    <origin xyz="${tipLenM} 0 0" rpy="0 0 0"/>`,
+        `    <origin xyz="${offset(joints[joints.length - 1], tipLenM)}" rpy="0 0 0"/>`,
         '  </joint>'
       );
     }

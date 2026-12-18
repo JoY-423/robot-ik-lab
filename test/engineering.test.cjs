@@ -15,6 +15,55 @@ const z = { type: 'P', axis: 'Z', value: 0, length: 60 };
 const stats = (joints, params) => E.statics(R.forward(joints).segments, { ...E.defaultLoad(), ...params });
 const bytes = text => new TextEncoder().encode(text).buffer;
 
+test('base yaw leaves the default shoulder directly above J1 and moves the tool', () => {
+  const joints = scene().joints;
+  const tips = [];
+  for (const value of [-90, 0, 30, 90]) {
+    joints[0].value = value;
+    const { segments, matrix } = R.forward(joints);
+    assert.deepEqual(segments[1].origin, [0,0,104]);
+    tips.push(R.position(matrix));
+  }
+  near(tips[1][0], tips[3][1]);
+  near(tips[1][2], tips[3][2]);
+  assert.ok(tips[3][1] > 100);
+});
+
+test('an upright command and the exercise URDF agree at three seconds after scene reload', () => {
+  const cmd = C.run('生成 RZ-RY-PZ 三轴机械臂，杆长 100、180、60 mm', scene());
+  const urdf = URDF.parse(fs.readFileSync(path.join(__dirname, '../examples/workcell.urdf'),'utf8'));
+  for (const joints of [cmd.joints, urdf.joints]) {
+    const doc = E.validateScene(JSON.parse(JSON.stringify({ ...scene(), joints })));
+    doc.joints.forEach((j,i) => { j.value = [15,-25,60][i]; });
+    const { segments, matrix } = R.forward(doc.joints);
+    assert.deepEqual(segments[1].origin, [0,0,100]);
+    R.position(matrix).forEach((v,i) => near(v, [185.60919,49.73383,255.80685][i], 1e-5));
+  }
+});
+
+test('URDF preserves link directions independently of joint axes, including the terminal link', () => {
+  const joints = scene().joints.map((j,i) => ({ ...j, linkAxis: ['Z','Y','X','Z'][i] }));
+  const parsed = URDF.parse(URDF.serialize(joints));
+  assert.equal(parsed.approximated, false);
+  assert.deepEqual(parsed.joints.map(j => j.linkAxis ?? 'X'), ['Z','Y','X','Z']);
+  assert.throws(() => E.validateScene({ ...scene(), joints: [{ ...y, linkAxis:'Q' }] }), /连杆方向/);
+  const old = E.validateScene({ ...scene(), joints: [{ ...y, axis:'Z' }] });
+  assert.deepEqual(R.forward(old.joints).segments[0].end, [200,0,0]);
+  assert.equal(R.forward(presets.get('scara-4dof').joints).segments[0].end[2], 0);
+});
+
+test('spatial IK and studio agree on offset axes while XY retains horizontal links', () => {
+  const IK = require('../ik-core');
+  const arm = { mode:'spatial', count:3, axes:['Z','Y','Y'], lengths:[104,110,62], linkAxes:['Z','X','X'] };
+  const q = [30,-27,42];
+  const rad = q.map(a => a*Math.PI/180);
+  const joints = q.map((value,i) => ({ type:'R', value, axis:arm.axes[i], length:arm.lengths[i], linkAxis:arm.linkAxes[i] }));
+  const fk = IK.forward(arm, rad);
+  R.position(R.forward(joints).matrix).forEach((v,i) => near(v, fk.position[i]));
+  const planar = IK.forward({ ...arm, mode:'planar' }, [0,0,0]);
+  assert.deepEqual(planar.position, [276,0,0]);
+});
+
 test('a 200 mm horizontal Y hinge supports a 2 kg point load and a hollow tube at half length', () => {
   const a = stats([y], { payload: 2 });
   const mass = Math.PI * (12**2 - 10**2) * 200 * 2700 / 1e9;

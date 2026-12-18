@@ -38,7 +38,8 @@ const RobotStudio = (() => {
         ? rotation(joint.axis, joint.value * radians)
         : translation(scale(axisVectors[joint.axis], joint.value));
       const moved = mul(transform, movement);
-      transform = mul(moved, translation(branchOffset ?? [joint.length, 0, 0]));
+      // Joint motion and the offset to the next joint are independent.
+      transform = mul(moved, translation(branchOffset ?? scale(axisVectors[joint.linkAxis ?? 'X'], joint.length)));
       const [min, max] = jointBounds(joint);
       segments.push({ origin, actuator: position(moved), end: position(transform), axis, type: joint.type, min, max });
     }

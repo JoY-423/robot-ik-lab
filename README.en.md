@@ -39,10 +39,12 @@ Choose **串联机械臂 → 对话建模** (serial arm → modeling chat). Ente
 
 ### Import and save
 
-**Three-axis exercise**　In the regular workbench, choose **场景树 → 下载三轴工位练习文件** to download the files. Offline, select them from the extracted `examples` folder. Import the [three-axis robot](examples/workcell.urdf), click **＋工作台** to add a table, then import the [flanged bushing](examples/flanged-bushing.stl). Under **孪生回放**, load the [simulated joint recording](examples/workcell.csv). At 3 seconds J3 should be at its upper limit of 60 mm. Save and reopen the scene to check the joints and workpiece position.
+**3D frames and link directions**　World +Z points up. On the default four-axis arm J1 rotates about Z and the first link rises 104 mm along local +Z. In the three-axis exercise, the shoulder stays at (0, 0, 100) mm in the base frame as J1 turns. You can set the joint axis and link direction separately. Planar XY, SCARA and the five-axis assembly cell keep their geometry. Older scenes without `linkAxis` still use local +X.
+
+**Three-axis exercise**　In the regular workbench, choose **场景树 → 下载三轴工位练习文件** to download the files. Offline, select them from the extracted `examples` folder. Import the [three-axis robot](examples/workcell.urdf), click **＋工作台** to add a table, then import the [flanged bushing](examples/flanged-bushing.stl). Under **孪生回放**, load the [simulated joint recording](examples/workcell.csv). At 3 seconds J3 should reach its 60 mm limit along local Z. The tool position should be about (185.61, 49.73, 255.81) mm. Save and reopen the scene to check the joints and workpiece position.
 
 - **关节参数** (joint parameters) lets you expand **限位** for each joint and apply new bounds. The interface reports any adjustment to an out-of-range current value.
-- **场景树 → 导入 URDF** (scene tree → import URDF) reads a single chain of up to eight active joints. Radians become degrees and meters become millimeters. Negative axes reverse the mapped bounds. Negate the corresponding original telemetry column too. Supported link lengths are 20–250 mm. The model approximates off-axis and orientation offsets using local +X links. Positive `effort` and `velocity` values are preserved. Missing drive parameters export as zero for classroom exchange.
+- **场景树 → 导入 URDF** (scene tree → import URDF) reads a single chain of up to eight active joints. Radians become degrees and meters become millimeters. Negative axes reverse the mapped bounds. Negate the corresponding original telemetry column too. Supported link lengths are 20–250 mm. Offsets along local +X, +Y and +Z retain their direction. Diagonal or negative offsets and frame rotations trigger an approximation notice. Positive `effort` and `velocity` values are preserved. Missing drive parameters export as zero for classroom exchange.
 - **场景树 → 导入 STL** accepts ASCII and binary STL. The default unit is mm. If the longest dimension is below 2 or above 1200, the importer scales it to 100 mm and prompts you to check. Select an object in the tree or WebGL viewport to change its bottom-center coordinates, Z rotation, material or scale. Limits are 32 MB per STL, 32 objects and 100,000 triangles per scene. Meshes are static geometry, with no inferred joints or automatic payload.
 - **保存场景 / 打开场景** (save/open scene) uses `RoboLab.scene.json`. The file includes the arm, joint positions and bounds, end effector, tables, meshes, static load settings, loaded recording and playback position. Playback reopens paused. Pose JSON is a report only. Parallel mechanisms and particle sections temporarily hide scene objects.
 
@@ -77,7 +79,7 @@ Configure up to eight active joints (`R` revolute and `P` prismatic), choose amo
 
 - **3D Translation Gizmo & Real-Time IK**: Toggle **3D Drag (`G`)** to pull the end-effector axes in real time using **DLS (Damped Least Squares)**, **CCD (Cyclic Coordinate Descent)**, or **Box-Constrained QP**, with live solver iteration, residual, and timing telemetry. Toggle **Auto Demo (`D`)** and **Trail (`T`)** for 3D figure-8 trajectory tracking.
 - **Manipulability Ellipsoid & Matrix Highlighting**: Toggle **Manipulability (`E`)** to render the 3D Yoshikawa manipulability ellipsoid, condition number $\kappa$, and isotropy readout. Hover any column of the $4\times 4$ homogeneous transform matrix to highlight the corresponding end-effector basis axis or position vector in 3D.
-- **URDF Import / Export & Cross-Workbench Handoff**: Import and export serial URDF chains with asymmetric joint limits and exact tip-link round-tripping (off-axis ROS URDF joint origins are approximated onto RoboLab's local `+X` serial link convention). Click **Solve in IK Lab →** to send rotary chains and joint limits directly to `index.html`.
+- **URDF Import / Export & Cross-Workbench Handoff**: Import and export serial URDF chains with asymmetric limits, positive axis-aligned offsets and the terminal link length. Click **Solve in IK Lab →** to send rotary chains and joint limits directly to `index.html`.
 
 ![Serial arm PBR rendering, gripper end-effector, reachable workspace cloud, and pose comparison panel](assets/studio-serial.png)
 
@@ -133,4 +135,4 @@ The planar 2-DOF arm uses a closed-form law-of-cosines solver (including folded 
 node --test
 ```
 
-The 96 automated tests cover kinematics and trajectories, particles, joint limits, precision across pages, Chinese modeling commands, STL and URDF, the three-axis exercise files, scene round trips, CSV interpolation and malformed input, and static equilibrium for mixed revolute and prismatic joints.
+The 100 automated tests cover link directions, shoulder height, kinematics and trajectories, particles, joint limits, precision across pages, Chinese modeling commands, STL and URDF, the three-axis exercise files, scene round trips, CSV interpolation and malformed input, and static equilibrium for mixed revolute and prismatic joints.

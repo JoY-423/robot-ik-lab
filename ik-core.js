@@ -13,13 +13,18 @@ const IK = (() => {
     if(axis==='Y')return [[c,0,s,0],[0,1,0,0],[-s,0,c,0],[0,0,0,1]];
     return [[c,-s,0,0],[s,c,0,0],[0,0,1,0],[0,0,0,1]];
   }
-  function localTransform(axis,q,length){const tx=I();tx[0][3]=length;return mul(rotation(axis,q),tx);}
+  function localTransform(axis,q,length,linkAxis='X'){
+    const tx=I();
+    tx['XYZ'.indexOf(linkAxis)][3]=length;
+    return mul(rotation(axis,q),tx);
+  }
   function forward(model,q){
     let t=I();const origins=[],axes=[],points=[[0,0,0]],locals=[],cumulative=[];
     for(let i=0;i<model.count;i++){
       origins.push(pos(t));
       axes.push(rotateVector(t,axisUnit(model.mode==='planar'?'Z':model.axes[i])));
-      const a=localTransform(model.mode==='planar'?'Z':model.axes[i],q[i],model.lengths[i]);
+      const a=localTransform(model.mode==='planar'?'Z':model.axes[i],q[i],model.lengths[i],
+        model.mode==='planar'?'X':model.linkAxes?.[i]);
       t=mul(t,a);locals.push(a);cumulative.push(t);points.push(pos(t));
     }
     return {matrix:t,position:pos(t),origins,axes,points,locals,cumulative};
@@ -185,9 +190,10 @@ const IK = (() => {
     if(model.mode!=='spatial')return false;
     const axis=model.axes[0];
     if(!model.axes.slice(0,model.count).every(value=>value===axis))return false;
-    if(axis==='Z')return Math.abs(target[2])>positionTolerance;
-    if(axis==='Y')return Math.abs(target[1])>positionTolerance;
-    return Math.hypot(target[0]-length,target[1],target[2])>positionTolerance;
+    const k='XYZ'.indexOf(axis);
+    const fixed=model.lengths.slice(0,model.count).reduce((s,l,i)=>s+((model.linkAxes?.[i]??'X')===axis?l:0),0);
+    if(fixed===length)return Math.hypot(...target.map((v,i)=>i===k?v-fixed:v))>positionTolerance;
+    return Math.abs(target[k]-fixed)>positionTolerance;
   }
   function numerical(model,target,branch,{start,reference,bounds}){
     const m=model.mode==='planar'?2:3,r=Math.hypot(...target.slice(0,m));

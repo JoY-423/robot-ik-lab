@@ -33,6 +33,7 @@ const StudioCommand = (() => {
       const pairs = sequence[0].toUpperCase().match(/[RP][XYZ]/g);
       if (count && Number(count[1]) !== pairs.length) throw new Error('轴数与关节序列不一致');
       const joints = pairs.map(([type, axis]) => ({ type, axis, value: 0, length: type === 'P' ? 60 : 100 }));
+      if (pairs[0] === 'RZ' && ['RY', 'RX'].includes(pairs[1])) joints[0].linkAxis = 'Z';
       return { name: pairs.join('–') + ' 串联臂', joints, effector: 'gripper' };
     }
     if (/scara|puma|ur\d*|协作臂/.test(s)) {
@@ -156,7 +157,8 @@ const StudioCommand = (() => {
         const value = rest.match(new RegExp(num + unit));
         if (/材质|材料/.test(rest)) throw new Error('截面材料对所有连杆统一生效。请试试“连杆改成碳钢”。');
         if (changeType && j.type !== changeType) {
-          joints[i] = { type: changeType, axis: j.axis, value: 0, length: j.length };
+          joints[i] = { type: changeType, axis: j.axis, value: 0, length: j.length,
+            ...(j.linkAxis ? { linkAxis: j.linkAxis } : {}) };
           replies.push(`J${i+1} 切换到 ${changeType} 副，已恢复该类型的默认限位`);
         }
         if (axis) {

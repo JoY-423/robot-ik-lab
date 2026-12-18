@@ -44,6 +44,9 @@ const LabState = (() => {
     if (!Array.isArray(arm?.lengths) || !arm.lengths.length || !arm.lengths.every(Number.isFinite)
         || !Array.isArray(arm.axes) || arm.axes.length !== arm.lengths.length
         || !arm.axes.every(axis => ['X', 'Y', 'Z'].includes(axis))
+        || (arm.linkAxes !== undefined && (!Array.isArray(arm.linkAxes)
+          || arm.linkAxes.length !== arm.lengths.length
+          || !arm.linkAxes.every(axis => ['X', 'Y', 'Z'].includes(axis))))
         || !Array.isArray(arm.anglesDeg) || arm.anglesDeg.length !== arm.lengths.length
         || !arm.anglesDeg.every(Number.isFinite)) return null;
     return arm;

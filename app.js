@@ -2,6 +2,7 @@
   const $ = id => document.getElementById(id);
   const deg = 180 / Math.PI, radians = x => x / deg;
   const defaultLengths = [160, 110, 90, 80, 70, 60];
+  const defaultLinkAxes = ['Z', 'X', 'X', 'X', 'X', 'X'];
   const defaultAxes = ['Z', 'Y', 'Y', 'X', 'Y', 'Z'];
   const exampleAngles = [32, -38, 58, -24, 22, -18].map(radians);
   const defaultStart = [25, -60, 22, 0, 0, 0].map(radians);
@@ -9,13 +10,13 @@
   const scenarios = { normal: [150, 125, 0], limit: [-170, 80, 0], far: [295, 75, 0] };
   const chartColors = ['#63e8d4', '#9eb4ff', '#f6bc77', '#d2a4ff', '#8ac8ec', '#e6a9ba'];
   const state = {
-    mode: 'planar', count: 2, lengths: defaultLengths.slice(), axes: defaultAxes.slice(),
+    mode: 'planar', count: 2, lengths: defaultLengths.slice(), axes: defaultAxes.slice(), linkAxes: defaultLinkAxes.slice(),
     target: scenarios.normal.slice(), branch: 'a', autoBranch: true,
     start: defaultStart.slice(), limits: defaultLimits(),
     playbackSpeed: 1, loop: false, showCartesian: false
   };
   const fmt = (x, d = 2) => Math.abs(x) < 0.5 * 10 ** -d ? (0).toFixed(d) : x.toFixed(d);
-  const model = () => ({ mode: state.mode, count: state.count, lengths: state.lengths, axes: state.axes });
+  const model = () => ({ mode: state.mode, count: state.count, lengths: state.lengths, axes: state.axes, linkAxes: state.linkAxes });
   const rounded = x => Math.round(x);
   const precise = x => Math.round(x * 1000) / 1000;
   const clampCoordinate = x => Math.max(-1600, Math.min(1600, x));
@@ -34,13 +35,19 @@
   function buildJointControls() {
     $('jointControls').innerHTML = Array.from({ length: state.count }, (_, i) => {
       const options = ['X', 'Y', 'Z'].map(axis => `<option value="${axis}" ${state.axes[i] === axis ? 'selected' : ''}>${axis} 轴</option>`).join('');
-      return `<div class="jointrow"><div class="jointtop"><strong>关节 ${i + 1}</strong>${state.mode === 'spatial' ? `<select data-axis="${i}" aria-label="第 ${i + 1} 关节旋转轴">${options}</select>` : '<span>绕 Z 轴</span>'}<span id="lengthValue${i}">${state.lengths[i]} mm</span></div><input data-length="${i}" aria-label="第 ${i + 1} 连杆长度" type="range" min="20" max="250" step="${Number.isInteger(state.lengths[i]) ? 1 : 'any'}" value="${state.lengths[i]}"></div>`;
+      const directions = ['X', 'Y', 'Z'].map(a => `<option value="${a}" ${state.linkAxes[i] === a ? 'selected' : ''}>+${a}</option>`).join('');
+      const direction = state.mode === 'spatial' ? `<label class="jointtop"><span>连杆方向</span><select data-link-axis="${i}" aria-label="第 ${i + 1} 连杆方向">${directions}</select></label>` : '';
+      return `<div class="jointrow"><div class="jointtop"><strong>关节 ${i + 1}</strong>${state.mode === 'spatial' ? `<select data-axis="${i}" aria-label="第 ${i + 1} 关节旋转轴">${options}</select>` : '<span>绕 Z 轴</span>'}<span id="lengthValue${i}">${state.lengths[i]} mm</span></div><input data-length="${i}" aria-label="第 ${i + 1} 连杆长度" type="range" min="20" max="250" step="${Number.isInteger(state.lengths[i]) ? 1 : 'any'}" value="${state.lengths[i]}">${direction}</div>`;
     }).join('');
-    $('jointHint').textContent = state.mode === 'planar' ? '平面关节统一绕局部 Z 轴旋转。' : '空间关节轴相对于该关节的局部坐标系定义。';
+    $('jointHint').textContent = state.mode === 'planar' ? '平面关节统一绕局部 Z 轴旋转。' : '世界 +Z 向上。先绕局部关节轴旋转，再沿所选连杆方向平移。';
     $('jointControls').querySelectorAll('[data-length]').forEach(input => input.addEventListener('input', () => {
       const i = Number(input.dataset.length);
       state.lengths[i] = Number(input.value);
       $(`lengthValue${i}`).textContent = `${input.value} mm`;
+      render();
+    }));
+    $('jointControls').querySelectorAll('[data-link-axis]').forEach(select => select.addEventListener('change', () => {
+      state.linkAxes[Number(select.dataset.linkAxis)] = select.value;
       render();
     }));
     $('jointControls').querySelectorAll('[data-axis]').forEach(select => select.addEventListener('change', () => {
@@ -89,7 +96,7 @@
 
   function selectScenario(name) {
     Object.assign(state, {
-      mode: 'planar', count: 2, lengths: defaultLengths.slice(), axes: defaultAxes.slice(),
+      mode: 'planar', count: 2, lengths: defaultLengths.slice(), axes: defaultAxes.slice(), linkAxes: defaultLinkAxes.slice(),
       target: scenarios[name].slice(), branch: 'a', autoBranch: true,
       start: defaultStart.slice(), limits: defaultLimits()
     });
@@ -163,7 +170,7 @@
       : 'J 的第 i 列 = 关节轴方向 × (末端位置 − 关节位置)，取平面 XY 或空间 XYZ 分量。';
     $('jacobianNote').textContent = baseJacobianNote;
     const open = new Set([...$('matrixSteps').querySelectorAll('details[open]')].map(e => Number(e.dataset.step)));
-    $('matrixSteps').innerHTML = fk.locals.map((a, i) => `<details class="card" data-step="${i}" ${open.has(i) || (!open.size && i === 0) ? 'open' : ''}><summary><strong>第 ${i + 1} 轴 · ${state.mode === 'planar' ? 'Z' : state.axes[i]} 轴</strong><span>q${i + 1} = ${fmt(answer.q[i] * deg)}°　L${i + 1} = ${state.lengths[i]} mm</span></summary><div class="pair"><div><h4>A${i + 1} = R${state.mode === 'planar' ? 'Z' : state.axes[i]}(q${i + 1}) · Tₓ(L${i + 1})</h4>${matrixTable(a)}</div><div><h4>T₀${i + 1} = ${i === 0 ? 'I' : 'T₀' + i} · A${i + 1}</h4>${matrixTable(fk.cumulative[i])}</div></div></details>`).join('');
+    $('matrixSteps').innerHTML = fk.locals.map((a, i) => `<details class="card" data-step="${i}" ${open.has(i) || (!open.size && i === 0) ? 'open' : ''}><summary><strong>第 ${i + 1} 轴 · ${state.mode === 'planar' ? 'Z' : state.axes[i]} 轴</strong><span>q${i + 1} = ${fmt(answer.q[i] * deg)}°　L${i + 1} = ${state.lengths[i]} mm</span></summary><div class="pair"><div><h4>A${i + 1} = R${state.mode === 'planar' ? 'Z' : state.axes[i]}(q${i + 1}) · T${state.mode === 'planar' ? 'X' : state.linkAxes[i]}(L${i + 1})</h4>${matrixTable(a)}</div><div><h4>T₀${i + 1} = ${i === 0 ? 'I' : 'T₀' + i} · A${i + 1}</h4>${matrixTable(fk.cumulative[i])}</div></div></details>`).join('');
   }
 
   function renderSteps(answer) {
@@ -188,7 +195,7 @@
       const start = IK.forward(model(), answer.seed);
       const firstError = target.slice(0, state.mode === 'planar' ? 2 : 3).map((v, i) => v - start.position[i]);
       const delta = answer.firstDelta ? answer.firstDelta.map(v => `${fmt(v * deg)}°`).join(', ') : '已满足目标';
-      items.push(['01', '确定模型与目标', 'Aᵢ = R轴(qᵢ) · Tₓ(Lᵢ)', `${state.count} 个旋转关节，目标 p = (${target.slice(0, state.mode === 'planar' ? 2 : 3).map(v => fmt(v)).join(', ')}) mm。`]);
+      items.push(['01', '确定模型与目标', 'Aᵢ = R轴(qᵢ) · T杆向(Lᵢ)', `${state.count} 个旋转关节，目标 p = (${target.slice(0, state.mode === 'planar' ? 2 : 3).map(v => fmt(v)).join(', ')}) mm。`]);
       items.push(['02', '先做一次正运动学', 'T₀ⁿ = A₁ A₂ ⋯ Aₙ', `选中初值的末端 p₀ = (${start.position.slice(0, state.mode === 'planar' ? 2 : 3).map(v => fmt(v)).join(', ')}) mm；初始位置误差 e₀ = (${firstError.map(v => fmt(v)).join(', ')}) mm。`]);
       items.push(['03', '自适应阻尼最小二乘', 'Δq = Jᵀ(JJᵀ + λ²I)⁻¹ e', `第一步角度修正 Δq ≈ (${delta})；带奇异值自适应阻尼与回溯线搜索。`]);
       items.push(['04', '重复并回代', 'qₖ₊₁ = qₖ + Δq', `迭代 ${answer.iterations} 次；回代 p′ = (${computed.slice(0, state.mode === 'planar' ? 2 : 3).map(v => fmt(v)).join(', ')}) mm，误差 <strong>${fmt(answer.residual, 4)} mm</strong>。`]);
@@ -228,7 +235,7 @@
     if (!visible) return;
     const arm = model(), limits = state.limits.slice(0, arm.count);
     const lengths = arm.lengths.slice(0, arm.count), planar = arm.mode === 'planar';
-    const key = JSON.stringify([arm.mode, lengths, planar ? null : arm.axes.slice(0, arm.count), limits]);
+    const key = JSON.stringify([arm.mode, lengths, planar ? null : arm.axes.slice(0, arm.count), planar ? null : arm.linkAxes.slice(0, arm.count), limits]);
     if (reach?.key !== key) {
       const contours = planar && arm.count <= 2 ? Motion.planarWorkspaceContours(arm, limits) : null;
       reach = { key, contours };
@@ -746,6 +753,7 @@
       source: 'ik-lab',
       mode: state.mode,
       lengths: state.lengths.slice(0, state.count),
+      linkAxes: state.mode === 'planar' ? Array(state.count).fill('X') : state.linkAxes.slice(0, state.count),
       axes: state.mode === 'planar' ? Array(state.count).fill('Z') : state.axes.slice(0, state.count),
       anglesDeg: answer.q.map(q => q * deg),
       limits: state.limits.slice(0, state.count)
@@ -766,6 +774,7 @@
     const report = {
       version: 'RoboLab 2.0', units: { distance: 'mm', angle: 'degree' }, mode: state.mode,
       lengths: state.lengths.slice(0, state.count),
+      linkAxes: state.mode === 'planar' ? Array(state.count).fill('X') : state.linkAxes.slice(0, state.count),
       axes: state.mode === 'planar' ? Array(state.count).fill('Z') : state.axes.slice(0, state.count),
       start: state.start.slice(0, state.count).map(q => q * deg), limits: state.limits.slice(0, state.count),
       target: state.target, branch: state.branch, solver: answer.method, solutionStatus: answer.kind,
@@ -905,9 +914,9 @@
     if (incoming) {
       const count = Math.min(6, incoming.lengths.length);
       state.count = count;
-      state.mode = incoming.mode === 'planar' && incoming.axes.every(a => a === 'Z') ? 'planar' : 'spatial';
+      state.mode = incoming.mode === 'planar' && incoming.axes.every(a => a === 'Z') && (!incoming.linkAxes || incoming.linkAxes.every(a => a === 'X')) ? 'planar' : 'spatial';
       incoming.lengths.slice(0, count).forEach((len, i) => { state.lengths[i] = Math.max(20, Math.min(250, len)); });
-      incoming.axes.slice(0, count).forEach((ax, i) => { state.axes[i] = ax; });
+      incoming.axes.slice(0, count).forEach((ax, i) => { state.axes[i] = ax; state.linkAxes[i] = incoming.linkAxes?.[i] ?? 'X'; });
       if (Array.isArray(incoming.limits)) {
         incoming.limits.slice(0, count).forEach((pair, i) => {
           if (Array.isArray(pair) && pair.length === 2 && pair.every(Number.isFinite)) {

@@ -5,10 +5,7 @@
   const makeJoint = (type = 'R', axis = 'Z', value = 0, length = 75) => ({ type, axis, value, length });
   const makeLeg = (lift = 0) => [makeJoint('P', 'Z', lift)];
   const configurations = {
-    serial: { topology: 'serial', branches: [], wrist: [
-      makeJoint('R', 'Z', 30, 104), makeJoint('R', 'Y', -27, 110),
-      makeJoint('P', 'X', 35, 58), makeJoint('R', 'Y', 42, 62)
-    ] },
+    serial: { topology: 'serial', branches: [], wrist: StudioPresets.get('default-4dof').joints },
     parallel: { topology: 'parallel', branches: [makeLeg(20), makeLeg(20), makeLeg(20)], wrist: [] }
   };
   const mechanisms = {
@@ -63,7 +60,7 @@
       return topology === 'delta' ? topology : JSON.stringify([topology, ...mechanism.values.slice(3)]);
     }
     return JSON.stringify(model.topology === 'serial'
-      ? model.wrist.map(joint => [joint.type, joint.axis, joint.length, ...jointBounds(joint)])
+      ? model.wrist.map(joint => [joint.type, joint.axis, joint.linkAxis ?? 'X', joint.length, ...jointBounds(joint)])
       : model.branches.map(leg => leg.map(({ type, axis, value }, index) => [type, axis, index === 0 ? 0 : value])));
   }
 
@@ -545,6 +542,11 @@
       ${group === 'wrist' ? `<label class="length">连杆长度 mm
         <input type="number" aria-label="${fieldLabel} 连杆长度" data-action="length" min="20" max="250" step="any" value="${joint.length}">
       </label>
+      <label class="length">连杆方向
+        <select data-action="linkAxis" aria-label="${fieldLabel} 连杆方向">
+          ${['X','Y','Z'].map(a => `<option value="${a}" ${(joint.linkAxis ?? 'X') === a ? 'selected' : ''}>+${a}</option>`).join('')}
+        </select>
+      </label>
       <details class="joint-bounds">
         <summary>限位　${+lo.toFixed(4)} 至 ${+hi.toFixed(4)} ${unit}</summary>
         <div class="eng-triple">
@@ -799,7 +801,7 @@
   function applyJointSettings(event) {
     const field = event.target;
     const { action } = field.dataset;
-    if (!['type', 'axis', 'length'].includes(action)) return;
+    if (!['type', 'axis', 'linkAxis', 'length'].includes(action)) return;
     engineering.interrupt();
     stopDemoMotion();
     markCustomPreset('当前为自定义修改后的机构参数。');
@@ -820,7 +822,7 @@
       renderConfiguration();
       groups.querySelector(`.joint[data-group="${row.dataset.group}"][data-index="${row.dataset.index}"] [data-action="${action}"]`).focus();
     }
-    renderPose(action === 'length' || workspaceVisible);
+    renderPose(action === 'length' || action === 'linkAxis' || workspaceVisible);
   }
 
   groups.addEventListener('click', event => {
@@ -947,12 +949,13 @@
     }
     const droppedPrismatic = model.wrist.length - allRotary.length;
     const truncatedRotary = Math.max(0, allRotary.length - rotary.length);
-    const allZ = rotary.every(j => j.axis === 'Z');
+    const allZ = rotary.every(j => j.axis === 'Z' && (j.linkAxis ?? 'X') === 'X');
     const payload = {
       source: 'studio',
       mode: allZ ? 'planar' : 'spatial',
       lengths: rotary.map(j => j.length),
       axes: rotary.map(j => j.axis),
+      linkAxes: rotary.map(j => j.linkAxis ?? 'X'),
       anglesDeg: rotary.map(j => j.value),
       limits: rotary.map(j => jointBounds(j)),
       ...(droppedPrismatic > 0 ? { droppedPrismatic } : {}),
@@ -1161,6 +1164,7 @@
         const hi = Math.max(lim[0], lim[1]);
         const val = Math.max(lo, Math.min(hi, incoming.anglesDeg[i]));
         const joint = makeJoint('R', axis, val, len);
+        if (incoming.linkAxes) joint.linkAxis = incoming.linkAxes[i];
         if (lo !== -180 || hi !== 180) {
           joint.min = lo;
           joint.max = hi;
@@ -1390,7 +1394,7 @@
       }
       engineering.interrupt();
       let note = `已导入 URDF「${parsed.name}」共 ${parsed.joints.length} 轴。`;
-      if (parsed.approximated) note += '轴向与杆长按局部 +X 模型近似。';
+      if (parsed.approximated) note += '存在偏置、旋转或尺寸近似，请核对关节轴与连杆方向。';
       if (parsed.defaults.length) note += `J${parsed.defaults.join('、J')} 缺失的限位采用默认值。`;
       if (parsed.reversed.length) note += `J${parsed.reversed.join('、J')} 负轴已换向，导入 CSV 前请将对应列取反。`;
       replaceArm(parsed.joints, $('effector-select').value, note);

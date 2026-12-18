@@ -327,7 +327,7 @@
         <div class="exports" aria-label="导出与联动">
           <button type="button" id="export-pose">导出 JSON</button>
           <button type="button" id="export-workspace">空间 CSV</button>
-          <button type="button" id="import-urdf" title="导入 URDF 串联关节链、主运动轴与限位（按局部 +X 连杆模型提取）">导入 URDF</button>
+          <button type="button" id="import-urdf" title="导入串联关节、运动轴、限位和沿局部 +X、+Y、+Z 的连杆">导入 URDF</button>
           <button type="button" id="export-urdf" title="导出当前串联机械臂为 ROS URDF 文件">导出 URDF</button>
           <input type="file" id="urdf-file-input" accept=".urdf,.xml" hidden>
           <button type="button" id="open-in-ik" class="handoff-btn">在逆运动学中求解 →</button>
@@ -400,7 +400,7 @@
 
     <details class="panel model-note">
       <summary>模型与计算口径</summary>
-      <p><strong>串联</strong>逐关节相乘局部变换。R 绕本地轴转动，P 沿本地轴移动，界面用毫米和角度显示。</p>
+      <p><strong>串联</strong>世界 +Z 向上。先绕关节轴转动（R）或沿轴移动（P），再沿局部连杆方向走过杆长。默认 J1 绕 Z 转，首段沿 +Z 立起。长度用毫米，角度用度。</p>
       <p><strong>Delta</strong>三条主动臂绕固定转轴转动，三组定长双拉杆约束下方动平台作平移。支持正解（主动臂角度）与解析逆解（目标 XYZ）双向求解。</p>
       <p><strong>Stewart</strong>目标位姿决定六根伸缩支链所需长度及球铰/虎克铰最大摆角。虚线显示超出行程时请求的位姿和支链。</p>
       <p><strong>闭环误差练习</strong>在固定工位上给定各支链的运动，再拟合平台。最大接点误差超过 0.05 mm 时，虚线表示拟合参考。</p>

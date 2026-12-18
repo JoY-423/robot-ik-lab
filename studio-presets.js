@@ -6,9 +6,9 @@ const StudioPresets = (() => {
       name: '默认 4-DOF 混联臂（R-R-P-R）',
       topology: 'serial',
       effector: 'gripper',
-      note: '教学默认构型：含肩部双转轴、伸缩臂 P 副与腕部俯仰，适合观察 R/P 混合链正运动学。',
+      note: '首段沿 +Z 竖立，J1 绕 Z 回转。观察肩部俯仰、伸缩臂 P 副与腕部俯仰的联动。',
       joints: [
-        { type: 'R', axis: 'Z', value: 30, length: 104 },
+        { type: 'R', axis: 'Z', value: 30, length: 104, linkAxis: 'Z' },
         { type: 'R', axis: 'Y', value: -27, length: 110 },
         { type: 'P', axis: 'X', value: 35, length: 58 },
         { type: 'R', axis: 'Y', value: 42, length: 62 }
@@ -34,7 +34,7 @@ const StudioPresets = (() => {
       effector: 'gripper',
       note: '工业协作机械臂经典构型：腰转 + 大臂/小臂/腕部三平行 Y 轴 + 末端双转轴，工作空间近似球壳。',
       joints: [
-        { type: 'R', axis: 'Z', value: 25, length: 52 },
+        { type: 'R', axis: 'Z', value: 25, length: 52, linkAxis: 'Z' },
         { type: 'R', axis: 'Y', value: -42, length: 128 },
         { type: 'R', axis: 'Y', value: 68, length: 112 },
         { type: 'R', axis: 'Y', value: -26, length: 52 },
@@ -49,7 +49,7 @@ const StudioPresets = (() => {
       effector: 'laser',
       note: '机器人学教材标准 6R 构型（Pieper 腕部解耦）：前 3 轴定位置，后 3 轴 Z-Y-Z 球形腕定姿态。',
       joints: [
-        { type: 'R', axis: 'Z', value: 36, length: 64 },
+        { type: 'R', axis: 'Z', value: 36, length: 64, linkAxis: 'Z' },
         { type: 'R', axis: 'Y', value: -34, length: 124 },
         { type: 'R', axis: 'Y', value: 62, length: 102 },
         { type: 'R', axis: 'Z', value: 45, length: 48 },

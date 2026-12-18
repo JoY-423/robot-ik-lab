@@ -76,6 +76,7 @@ const Engineering = (() => {
       const label = 'J' + (i + 1);
       check(joint && ['R', 'P'].includes(joint.type) && ['X', 'Y', 'Z'].includes(joint.axis), label + ' 类型或转轴无效');
       const { type, axis } = joint;
+      check(joint.linkAxis === undefined || ['X', 'Y', 'Z'].includes(joint.linkAxis), label + ' 连杆方向无效');
       const range = R.jointRange(joint);
       const min = number(joint.min === undefined ? -range : joint.min, -2000, 2000, label + ' 下限');
       const max = number(joint.max === undefined ? range : joint.max, -2000, 2000, label + ' 上限');
@@ -87,6 +88,7 @@ const Engineering = (() => {
         if (joint[k] !== undefined) drive[k] = number(joint[k], 0, Number.MAX_VALUE, label + ' ' + k);
       }
       return { type, axis, length, value, min, max, ...drive,
+        ...(joint.linkAxis ? { linkAxis: joint.linkAxis } : {}),
         ...(typeof joint.name === 'string' ? { name: joint.name.slice(0, 128) } : {}) };
     });
   }
