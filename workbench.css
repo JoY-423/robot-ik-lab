@@ -17,7 +17,9 @@
 }
 .axial-launch:hover, .axial-launch:focus-visible { border-color: var(--border-active); }
 .axial-launch span:last-child { margin-left: auto; color: var(--text-secondary); font-weight: 500; }
-.preset-bar .axial-launch { width: 100%; margin-top: 9px; }
+.ik-launches { display: flex; flex-wrap: wrap; gap: 8px; }
+.ik-launches .axial-launch:first-child { color: var(--text-primary); background: var(--bg-control); border-color: var(--border-strong); }
+.ik-launches .axial-launch:first-child:hover { border-color: var(--border-active); }
 .axial-launch svg { color: #ff805c; flex: none; }
 [data-theme="light"] .axial-launch svg { color: #bd3917; }
 @media (max-width: 480px) {

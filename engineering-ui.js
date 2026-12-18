@@ -6,7 +6,7 @@ function createEngineeringUI({ getJoints, replaceArm, setPose, render, stopDemo,
   let objects = [], picked = -1, load = E.defaultLoad(), latestStats;
   let undo, armKey, serial, forceArrows = true;
   let track, csv, frame, time = 0, previousTime, simulated = false;
-  let stroke, strokeFrom = 0;
+  let clipId, stroke, strokeFrom = 0;
 
   // Local file URLs can open XML in this tab instead of honoring "download".
   if (location.protocol === 'file:') {
@@ -58,7 +58,7 @@ function createEngineeringUI({ getJoints, replaceArm, setPose, render, stopDemo,
     invalidateUndo();
   }
 
-  function restore(scene, selection, message) {
+  function restore(scene, selection, message, clip = StudioDemos.identify(scene)) {
     interrupt();
     stopDemo();
     removeTrack();
@@ -66,9 +66,9 @@ function createEngineeringUI({ getJoints, replaceArm, setPose, render, stopDemo,
     objects = scene.objects;
     picked = selection;
     syncLoadFields();
-    replaceArm(scene.joints, scene.effector, message, scene.replay?.simulated ? scene.csv : undefined);
+    replaceArm(scene.joints, scene.effector, message, clip);
     refreshTree();
-    if (scene.csv) attachTrack(scene.csv, scene.replay.simulated ? '场景内模拟记录' : '场景内记录', scene.replay);
+    if (scene.csv) attachTrack(scene.csv, scene.replay.simulated ? '场景内模拟记录' : '场景内记录', scene.replay, false, clip);
   }
 
   function chatLine(text, role) {
@@ -271,6 +271,13 @@ function createEngineeringUI({ getJoints, replaceArm, setPose, render, stopDemo,
     }
   });
   $('load-form').addEventListener('input', () => feedback('load-error', '参数待应用，结果仍按上次有效参数计算。'));
+  $('load-tubes').addEventListener('click', event => {
+    const button = event.currentTarget;
+    const tubes = button.getAttribute('aria-pressed') !== 'true';
+    button.setAttribute('aria-pressed', String(tubes));
+    button.textContent = tubes ? '显示外壳' : '显示管材';
+    render(false);
+  });
   $('load-arrows').addEventListener('click', () => {
     forceArrows = !forceArrows;
     $('load-arrows').setAttribute('aria-pressed', String(forceArrows));
@@ -293,7 +300,7 @@ function createEngineeringUI({ getJoints, replaceArm, setPose, render, stopDemo,
     if (!track) return;
     const i = Number($('track-channel').value);
     const joint = getJoints()[i];
-    $('track-progress').value = time;
+    $('replay-seek').value = $('track-progress').value = time;
     $('replay-clock').textContent = $('track-time').textContent = `${time.toFixed(2)} / ${track.duration.toFixed(2)} s`;
     $('replay-meter').style.transform = `scaleX(${time / track.duration})`;
     $('track-value').textContent = `${E.sample(track, time)[i].toFixed(2)} ${joint.type === 'P' ? 'mm' : '°'}`;
@@ -305,15 +312,22 @@ function createEngineeringUI({ getJoints, replaceArm, setPose, render, stopDemo,
     if (!track) return;
     const sample = E.sample(track, time);
     const changed = getJoints().some((joint, i) => Math.abs(joint.value - sample[i]) > 1e-7);
-    if (stroke) {
+    if (clipId === 'axial') {
       const side = Math.min(6, 1 + Math.floor(6 * time / track.duration));
       const done = strokeFrom === 0 ? '六边形已闭合' : '回放结束';
       $('replay-source').textContent = changed ? '已手动调整' :
         time === track.duration ? done : `第 ${side} / 6 边`;
+    } else if (clipId) {
+      const complete = clipId === 'puma-6dof' && time === track.duration && strokeFrom === 0;
+      // The workcell also opens as a load analysis lesson. Keep the data source
+      // explicit alongside the force readings, including after a scene reload.
+      const label = clipId === 'assembly' ? '模拟数据' : StudioDemos.get(clipId).action;
+      $('replay-source').textContent = changed ? '已手动调整' : complete ? '圆周已闭合' : label;
     }
     $('track-state').textContent = frame != null ? '回放中' : changed ? '已手动调整' :
       time === track.duration ? '已结束' : '已暂停';
-    $('replay-toggle').textContent = frame != null ? '暂停回放' : time >= track.duration ? '重新播放' : '播放记录';
+    $('replay-toggle').textContent = frame != null ? '暂停回放' : time >= track.duration ? '重新播放'
+      : time > 0 ? '继续播放' : '播放记录';
   }
 
   function graph() {
@@ -344,7 +358,7 @@ function createEngineeringUI({ getJoints, replaceArm, setPose, render, stopDemo,
   function removeTrack() {
     pause();
     if (stroke) clearTrail();
-    stroke = undefined;
+    clipId = stroke = undefined;
     csv = track = undefined;
     time = 0;
     $('track-player').hidden = true;
@@ -359,7 +373,7 @@ function createEngineeringUI({ getJoints, replaceArm, setPose, render, stopDemo,
     updateReadout();
   }
 
-  function attachTrack(text, title, saved = null, example = false) {
+  function attachTrack(text, title, saved = null, example = false, clip) {
     const joints = getJoints();
     const next = E.parseCSV(text, joints);
     interrupt();
@@ -369,7 +383,8 @@ function createEngineeringUI({ getJoints, replaceArm, setPose, render, stopDemo,
     track = next;
     simulated = saved ? saved.simulated : example;
     strokeFrom = 0;
-    stroke = simulated && StudioPresets.isAxial(joints) && csv === StudioPresets.get('axial').csv
+    clipId = clip;
+    stroke = clipId === 'axial' || clipId === 'puma-6dof'
       ? E.recordedPath(track, joints) : undefined;
     $('replay-source').textContent = simulated ? '模拟数据' : '离线记录';
     $('replay-hud').hidden = !serial;
@@ -379,11 +394,11 @@ function createEngineeringUI({ getJoints, replaceArm, setPose, render, stopDemo,
     $('track-channel').replaceChildren(...joints.map((j, i) => new Option(`J${i+1} · ${j.type}${j.axis}`, i)));
     $('track-channel').value = String(saved?.channel ?? 0);
     $('track-rate').value = String(saved?.rate ?? 1);
-    $('track-progress').max = track.duration;
+    $('replay-seek').max = $('track-progress').max = track.duration;
     feedback('track-message', `${title} · ${track.rows.length} 帧 · 全部在限位内`);
     graph();
     if (!saved) seek(0);
-    else if (stroke) render(true);
+    else if (clipId) render(true);
   }
 
   function tick(now) {
@@ -400,7 +415,7 @@ function createEngineeringUI({ getJoints, replaceArm, setPose, render, stopDemo,
   });
   $('track-example').addEventListener('click', () => attachTrack(E.exampleCSV(getJoints()), '模拟示例', null, true));
   $('track-template').addEventListener('click', () => download('RoboLab-joints.csv', E.exampleCSV(getJoints()), 'text/csv;charset=utf-8'));
-  $('replay-toggle').addEventListener('click', () => $('track-play').click());
+  $('replay-toggle').addEventListener('click', () => { if (serial) $('track-play').click(); });
   $('track-player').addEventListener('click', event => {
     if (!track) return;
     if (event.target.id === 'track-play') {
@@ -426,17 +441,21 @@ function createEngineeringUI({ getJoints, replaceArm, setPose, render, stopDemo,
       render(false);
     }
   });
-  $('track-progress').addEventListener('input', event => {
+  function scrub(event) {
+    if (!serial || !track) return;
     interrupt();
     stopDemo();
     clearTrail();
     strokeFrom = 0;
     seek(Number(event.target.value));
-  });
+  }
+  $('track-progress').addEventListener('input', scrub);
+  $('replay-seek').addEventListener('input', scrub);
   $('track-channel').addEventListener('change', graph);
 
   function sync(isSerial, result, report, particleMode) {
-    if (serial !== isSerial) {
+    const modeChanged = serial !== isSerial;
+    if (modeChanged) {
       serial = isSerial;
       $('open-workcell').hidden = !serial;
       $('replay-hud').hidden = !serial || !track;
@@ -460,11 +479,17 @@ function createEngineeringUI({ getJoints, replaceArm, setPose, render, stopDemo,
       $('track-header').textContent = E.exampleCSV(joints).split('\n')[0];
       refreshTree();
     }
-    if (track && frame == null) updateReplayState();
-    if (!particleMode && stroke) {
+    // Validate the returning arm before reading the selected recording channel.
+    if (modeChanged && track) {
+      $('replay-seek').max = track.duration;
+      $('replay-source').textContent = simulated ? '模拟数据' : '离线记录';
+      updateReadout();
+    } else if (track && frame == null) updateReplayState();
+    if (!particleMode && clipId) {
       const q = E.sample(track, time);
       if (joints.every((joint, i) => Math.abs(joint.value - q[i]) <= 1e-7)) {
-        result.axialStroke = stroke(time, report.positionMm, strokeFrom);
+        result.showcase = StudioDemos.frame(clipId,time,report.positionMm);
+        if (stroke) result.axialStroke = stroke(time, report.positionMm, strokeFrom);
       }
     }
     latestStats = E.statics(result.chains[0].segments, load);
@@ -477,7 +502,7 @@ function createEngineeringUI({ getJoints, replaceArm, setPose, render, stopDemo,
     $('scene-note').hidden = !note;
     $('scene-note').textContent = note;
     if (!particleMode) {
-      const tube = showLoad || (!result.axialStroke && (load.material !== 'aluminum' || load.diameter !== 24 || load.wall !== 2));
+      const tube = showLoad && $('load-tubes').getAttribute('aria-pressed') === 'true';
       result.engineering = { objects, picked: $('scene-panel').hidden ? -1 : picked, pick,
         tube: tube ? load : null, arrows: showLoad && forceArrows ? latestStats : null };
     }
@@ -487,22 +512,30 @@ function createEngineeringUI({ getJoints, replaceArm, setPose, render, stopDemo,
     feedback('scene-message', message, error);
     feedback('export-status', message, error);
   }
-  function demo() {
+  function demo(play = false) {
     setPanel('design-tabs', 'scene-panel');
     setPanel('analysis-tabs', 'load-panel');
-    restore(E.exampleScene(), -1, '五轴装配工位 · 播放模拟记录，观察姿态、力矩和 J4 推力的变化。');
+    restore(E.exampleScene(), -1, '五轴装配工位 · 播放模拟记录，观察姿态、力矩和 J4 推力的变化。', play ? 'assembly' : null);
     feedback('scene-message', '可选中物体编辑尺寸，或切换到对话建模调整参数。');
+    if (play) $('track-play').click();
   }
-  function axial(preset) {
-    setPanel('design-tabs', 'arm-editor');
-    setPanel('analysis-tabs', 'track-panel');
-    attachTrack(preset.csv, 'AXIAL 六边形 · 模拟记录', { time: 0, channel: 0, rate: 0.5, simulated: true });
+  function playPreset(id) {
+    setPanel('design-tabs', id === 'assembly' ? 'scene-panel' : 'arm-editor');
+    setPanel('analysis-tabs', id === 'assembly' ? 'load-panel' : 'track-panel');
+    const {name, action} = StudioDemos.get(id);
+    attachTrack(StudioDemos.recording(id), name + ' · ' + action + ' · 模拟记录', null, true, id);
+    $('track-rate').value = id === 'axial' ? '0.5' : '1';
+    $('track-channel').value = ['practice','default-4dof','scara-4dof'].includes(id) ? '2' : '0';
+    graph();
+    render(true);
     $('track-play').click();
   }
 
   syncLoadFields();
-  return { sync, interrupt, urdfStatus, demo, axial,
-    get axialActive() { return serial && Boolean(stroke); },
+  return { sync, interrupt, urdfStatus, demo, playPreset, pause,
+    get hasObjects() { return objects.length > 0; },
+    get drawing() { return serial && stroke ? clipId : undefined; },
+    clearPreset() { if (clipId) removeTrack(); },
     clearStroke() { strokeFrom = time; updateReplayState(); }
   };
 }

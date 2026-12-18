@@ -22,7 +22,11 @@
   <script src="urdf-core.js" defer></script>
   <script src="studio-presets.js" defer></script>
   <script src="studio-axial.js" defer></script>
+  <script src="assets/studio-parts.js" defer></script>
+  <script src="studio-hardware.js" defer></script>
+  <script src="studio-surface.js" defer></script>
   <script src="engineering-core.js" defer></script>
+  <script src="studio-demos.js" defer></script>
   <script src="studio-command.js" defer></script>
   <script src="engineering-ui.js" defer></script>
   <script src="studio-view.js" defer></script>
@@ -48,6 +52,7 @@
     </header>
 
     <nav class="studio-jump studio-jump-list" aria-label="页面内导航">
+      <button type="button" id="browse-demos" aria-haspopup="dialog" aria-controls="demo-library">演示库 · 10</button>
       <a href="#config-title">调节机构</a>
       <a href="#result-title">查看位姿</a>
     </nav>
@@ -58,6 +63,10 @@
           <h2 id="config-title" tabindex="-1">机构配置</h2>
           <div class="config-actions">
             <a class="studio-jump" href="#result-title">查看位姿</a>
+            <button type="button" id="open-demos" aria-haspopup="dialog" aria-controls="demo-library">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="1" y="1" width="5.5" height="5.5" rx="1"/><rect x="9.5" y="1" width="5.5" height="5.5" rx="1"/><rect x="1" y="9.5" width="5.5" height="5.5" rx="1"/><rect x="9.5" y="9.5" width="5.5" height="5.5" rx="1"/></svg>
+              演示库 <span>10</span>
+            </button>
             <button type="button" id="zero" class="ghost-btn">复位</button>
           </div>
         </div>
@@ -66,10 +75,16 @@
             <select id="preset-select" aria-label="经典工业机器人构型预设"></select>
           </label>
           <p id="preset-note" class="hint preset-note"></p>
-          <button type="button" class="axial-launch" id="axial-demo" aria-controls="robot-view replay-hud">
-            <svg width="19" height="20" viewBox="0 0 20 22" fill="none" aria-hidden="true"><path d="M10 1.5 18 6v10l-8 4.5L2 16V6Z" stroke="currentColor" stroke-width="1.6"/><path d="m8 7 6 4-6 4Z" fill="currentColor"/></svg>
-            <span>AXIAL 六轴臂</span><span>画六边形</span>
-          </button>
+          <div class="preset-actions">
+            <button type="button" id="play-preset" aria-controls="robot-view replay-hud">
+              <svg width="12" height="14" viewBox="0 0 12 14" fill="currentColor" aria-hidden="true"><path d="M1 1 11 7 1 13Z"/></svg>
+              <span>径向移载</span>
+            </button>
+            <button type="button" class="axial-launch" id="axial-demo" aria-controls="robot-view replay-hud" title="AXIAL 六轴臂 · 画六边形">
+              <svg width="16" height="18" viewBox="0 0 20 22" fill="none" aria-hidden="true"><path d="M10 1.5 18 6v10l-8 4.5L2 16V6Z" stroke="currentColor" stroke-width="1.6"/><path d="m8 7 6 4-6 4Z" fill="currentColor"/></svg>
+              AXIAL 绘标
+            </button>
+          </div>
         </div>
         <div class="topologies" role="group" aria-label="机构类型">
           <button type="button" data-topology="serial" aria-pressed="true">串联机械臂</button>
@@ -188,7 +203,7 @@
               <button type="button" id="trail-clear" hidden title="清除当前轨迹尾迹">清轨迹</button>
               <button type="button" id="ellipsoid-toggle" aria-pressed="false" title="显示 Yoshikawa 可操作度椭球体 (E)">可操作度</button>
               <button type="button" id="particle-toggle" aria-pressed="false" aria-controls="robot-view particle-controls">粒子剖切</button>
-              <button type="button" id="workspace-toggle" aria-pressed="true" aria-controls="robot-view workspace-summary">可达空间</button>
+              <button type="button" id="workspace-toggle" aria-pressed="false" aria-controls="robot-view workspace-summary">可达空间</button>
             </div>
             <div class="tool-group tool-group-cam">
               <button type="button" id="projection-toggle" aria-pressed="false" title="切换透视与正交工程投影">透视</button>
@@ -206,6 +221,7 @@
           <div id="replay-hud" hidden>
             <button type="button" id="replay-toggle">播放记录</button>
             <span id="replay-source"></span>
+            <input type="range" id="replay-seek" min="0" max="1" value="0" step="0.001" aria-label="回放进度（秒）">
             <output id="replay-clock"></output>
             <div id="replay-meter"></div>
           </div>
@@ -346,7 +362,8 @@
             <tbody id="load-rows"></tbody>
           </table>
           <p class="hint" id="load-legend"><i></i> 连杆重力　<i></i> 末端合力　箭头仅示方向</p>
-          <div class="eng-head"><h3>等截面圆管</h3><span class="eng-tag">静力平衡</span></div>
+          <div class="eng-head"><h3>等截面圆管</h3><button type="button" id="load-tubes" aria-pressed="false">显示管材</button></div>
+          <p class="hint">静载按圆管估算，不计外壳和驱动器的重量。</p>
           <form id="load-form">
             <div class="eng-pair">
               <label>连杆材质<select id="stock"></select></label>
@@ -412,5 +429,12 @@
       <p><strong>可达空间</strong>串联和 Delta 按关节行程采样，Stewart 按当前姿态和六支链行程条件采样。结果适用于几何运动学演示，碰撞和动力学在计算范围之外。</p>
     </details>
   </main>
+  <dialog id="demo-library" aria-labelledby="library-title" aria-describedby="library-description">
+    <header>
+      <div><h2 id="library-title">机械臂演示库</h2><p id="library-description"></p></div>
+      <button type="button" id="close-demos" aria-label="关闭演示库" autofocus>×</button>
+    </header>
+    <div id="demo-cards"></div>
+  </dialog>
 </body>
 </html>

@@ -4,13 +4,34 @@
 
 在浏览器里配置串联与并联机器人，观察关节运动、末端位姿、可操作度与轨迹限位。项目包含 **三维机构工作台（PBR Studio）** 与 **逆运动学实验台** 两个联动页面，支持 **深空暗色 / 出版白底** 双主题切换，所有第三方依赖均内置，下载后可完全离线运行。
 
-[AXIAL 六轴臂 · 画六边形](https://joy-423.github.io/robot-ik-lab/studio.html?example=axial) · [五轴装配工位 · 直接演示](https://joy-423.github.io/robot-ik-lab/studio.html?example=workcell) · [打开三维机构工作台](https://joy-423.github.io/robot-ik-lab/studio.html) · [打开逆运动学实验](https://joy-423.github.io/robot-ik-lab/)
+[**打开 10 个一键演示**](https://joy-423.github.io/robot-ik-lab/studio.html?example=gallery) · [三维机构工作台](https://joy-423.github.io/robot-ik-lab/studio.html) · [逆运动学实验](https://joy-423.github.io/robot-ik-lab/)
 
 ## 课堂演示
 
+从首页进入 **机械臂演示库**，点击缩略图直接播放。也可在工作台选择 **经典构型库** 中的预设，再点击带 ▶ 的动作按钮。用画面下方的时间轴暂停、回拖或重播。演示库里的十个动作都能离线运行。
+
+[![十种机械臂与装配工位的演示库](assets/studio-gallery.png)](https://joy-423.github.io/robot-ik-lab/studio.html?example=gallery)
+
+| 点击播放 | 时长 | 观察重点 |
+| --- | --- | --- |
+| [伸缩四轴 · 径向移载](https://joy-423.github.io/robot-ik-lab/studio.html?example=default-4dof) | 6 s | 夹爪朝下，伸缩臂把铜套送到另一底座。 |
+| [AXIAL 六轴 · 激光绘标](https://joy-423.github.io/robot-ik-lab/studio.html?example=axial) | 4 s | 观察激光笔在竖直平面画出六边形。 |
+| [SCARA · 平面装配](https://joy-423.github.io/robot-ik-lab/studio.html?example=scara-4dof) | 6 s | 吸盘先垂直提起，再转位、下降和释放。 |
+| [UR 协作臂 · 定点换姿](https://joy-423.github.io/robot-ik-lab/studio.html?example=ur-6dof) | 7 s | 观察腕部转动时工具中心点（TCP）偏离起点的距离。 |
+| [PUMA 560 · 圆弧描线](https://joy-423.github.io/robot-ik-lab/studio.html?example=puma-6dof) | 6 s | 在竖直平面内描出半径 45 mm 的整圆。 |
+| [Delta · 双位分拣](https://joy-423.github.io/robot-ik-lab/studio.html?example=delta-pick) | 5 s | 观察三组双拉杆怎样保持动平台水平。 |
+| [Stewart · 六缸调平](https://joy-423.github.io/robot-ik-lab/studio.html?example=stewart-sim) | 8 s | 比较平台滚转、俯仰、偏航及回正时的六根缸长。 |
+| [三支链 · 偏差与闭合](https://joy-423.github.io/robot-ik-lab/studio.html?example=parallel) | 7 s | 一条支链错位，平台变为虚线。恢复同步后再检查闭环误差。 |
+| [三轴工位 · 行程检查](https://joy-423.github.io/robot-ik-lab/studio.html?example=practice) | 8 s | 拖到第 3 秒，J3 恰好到达 60 mm 上限。 |
+| [五轴工位 · 负载回放](https://joy-423.github.io/robot-ik-lab/studio.html?example=assembly) | 8 s | 观察 1.5 kg 末端负载下的 J2 保持力矩和 J4 推力。 |
+
+串联臂通过关节记录回放，Delta 和 Stewart 由目标位置或姿态驱动，三支链练习直接改变支链行程。夹取、吸附与工件跟随是预设的教学动画，未求解碰撞、接触力或摩擦，不发送实机指令。
+
+在工作台内打开演示库，点选后会另开标签页，保留手头的场景。串联臂的演示可保存为场景，再打开时会恢复暂停位置和对应的演示效果。
+
 ### AXIAL 六轴臂画六边形
 
-[点击直接播放](https://joy-423.github.io/robot-ik-lab/studio.html?example=axial)，或在首页、三维工作台点击 **AXIAL 六轴臂 · 画六边形**。也可以在 **经典构型库** 选择同名预设。模型和轨迹已经内置，离线打开 `studio.html` 也能演示。
+[点击直接播放](https://joy-423.github.io/robot-ik-lab/studio.html?example=axial)，或在三维工作台点击 **AXIAL 绘标**。选择经典构型库里的 AXIAL 六轴臂也会自动播放。
 
 影片中的机械臂按 40% 比例放进工作台。J1 绕竖直 Z 轴回转，肩关节位于底座正上方 168 mm。激光笔在竖直平面内画出边长约 **98 mm** 的正六边形。工作台根据影片的 61 个关节采样点计算笔尖位置，2 秒的模拟记录默认以 **0.5×** 播放，约 4 秒画完。
 
@@ -21,9 +42,9 @@
 
 ### 五轴装配工位
 
-打开 [五轴装配工位](https://joy-423.github.io/robot-ik-lab/studio.html?example=workcell)，点击视图下方的 **播放记录**。先看底座回转。J1 绕竖直 Z 轴旋转，首段沿 +Z 立起 100 mm，肩关节 J2 在全部 65 个采样点都保持在基座正上方。工件与定位块的位置已随新的臂展调整。
+[直接播放五轴负载演示](https://joy-423.github.io/robot-ik-lab/studio.html?example=assembly)，或打开[暂停在起点的五轴装配工位](https://joy-423.github.io/robot-ik-lab/studio.html?example=workcell)。J1 绕竖直 Z 轴旋转，首段沿 +Z 立起 100 mm，肩关节 J2 在全部 65 个采样点都保持在基座正上方。
 
-在这段 8 秒的模拟轨迹中，可以同时观察 J2 的保持力矩和 J4 的推力。暂停后把连杆从铝合金换成碳钢，点击 **应用参数**，比较自重与末端载荷两列。示例只演示运动和静载计算，未连接真实设备或模拟抓取接触。
+在这段 8 秒的模拟轨迹中，可以同时观察 J2 的保持力矩和 J4 的推力。点击 **显示管材** 对照计算使用的等截面圆管，点 **显示外壳** 返回装配外观。暂停后把连杆从铝合金换成碳钢，点击 **应用参数**，比较自重与末端载荷两列。
 
 ![五轴装配工位、场景树、静力估算与模拟记录回放](assets/studio-engineering.png)
 
@@ -86,11 +107,11 @@ time_s,J1_deg,J2_deg,J3_mm
 
 ## 三维机构工作台（`studio.html`）
 
-三维视口使用 Three.js 和 WebGL 渲染金属、碳纤维与喷涂材质，支持环境反射和软阴影。右上角提供 **视图立方体（ViewCube）**、透视与正交投影切换及 **PNG 截图导出**。WebGL 不可用时会尝试用 Canvas 显示基础视图。
+三维视口使用 Three.js 和 WebGL 渲染金属、碳纤维与喷涂材质，支持环境反射和软阴影。各构型共用 AXIAL 的材质和网格格式。32 种 Blender 零件按关节轴线、连杆长度及支链端点装配，原 AXIAL 仍使用影片模型。三维视图初始隐藏可达点云，点击 **可达空间** 可叠加显示。WebGL 不可用时，Canvas 基础视图保留简化几何、位姿和轨迹。
 
 ### 经典构型库与串联机械臂
 
-最多配置 8 个活动关节（支持 `R` 转动副与 `P` 移动副混联），内置 **默认 4-DOF 混联臂、AXIAL 六轴绘图臂、SCARA 四轴装配臂、UR 构型 6-DOF 协作臂、PUMA 560 球腕工业臂、Delta 高速分拣并联臂、Stewart 六自由度平台** 7 组经典构型预设，并可切换 **平行夹爪、真空吸盘、激光测头** 三种末端执行器。
+**经典构型库** 包含四轴混联臂、AXIAL、SCARA、UR 风格协作臂、PUMA 560、Delta、Stewart、三支链练习与三轴工位。五轴装配工位通过独立入口载入整套场景。串联臂最多配置 8 个活动关节，支持混用转动副 `R` 与移动副 `P`，可切换平行夹爪、真空吸盘、激光测头。
 
 - **3D 拖拽实时逆解与自动演示**：开启 **3D 拖拽（`G`）** 后可直接拖动末端三色坐标轴，在 **DLS 阻尼最小二乘、CCD 循环坐标下降、QP 盒式限位投影** 三种求解器间实时切换，左上角遥测栏同步显示迭代次数、残差与耗时。以 UR 协作臂为例，开启 **自动演示（`D`）** 与 **轨迹（`T`）** 可观察三维 8 字空间轨迹追踪。
 - **可操作度椭球与矩阵列联动**：开启 **可操作度（`E`）** 可在末端叠加 Yoshikawa 可操作度椭球、条件数 $\kappa$ 与各向同性度；悬停右侧 $4\times 4$ 齐次变换矩阵的各列，三维视图会同步高亮对应的末端局部坐标轴方向余弦或基座位置矢量。
@@ -110,14 +131,16 @@ time_s,J1_deg,J2_deg,J3_mm
 
 ![Stewart 六自由度平台的伸缩支链、球铰摆角读数与位姿矩阵](assets/studio-stewart.png)
 
+[查看三支链错位时的虚线平台和闭环误差](assets/studio-parallel.png)
+
 四种模式均可导出 **JSON 位姿报告** 与 **可达空间 CSV**（串联臂自动按各轴实际非对称限位采样）。点击 **记录当前位置** 后再调节机构，可实时对比三轴增量与直线位移。
 
 ### 粒子剖切交互
 
-点击工具栏 **粒子剖切（`P`）** 进入点云教学视图，支持串联、Delta、Stewart 与闭环误差练习：
-- **单件孤立与拆解**：点击粒子或使用 **高亮部件** 下拉框选中零件，点 **仅看此件** 可隐藏其余部件专注讲解（隐藏件不响应误点），点 **恢复整机** 后完整保留刚才的选中项、视角、拆解与剖切状态；支持 **拆解 / 聚合** 动画对照装配关系。
-- **三种视觉样式（适配暗色与出版白底双主题）**：**表面粒子**结合球面法向光照与深度明暗；**工程蓝图**绘制 CAD 线框棱边与截断线；**星云粒子**提供柔和发光云团效果。
-- **三轴动态剖切与往复扫描**：开启 **剖切** 后可选 X / Y / Z 轴，支持 **自动扫描 / 暂停扫描**、滑块手动接管与 **反向保留**，毫米读数与金色截边面片同步刷新。点击 **六支链剖切示例** 可一键载入 Stewart 倾斜位姿（`X = 20 mm, Y = −15 mm, Z = 250 mm`，滚转 `15°`、俯仰 `−12°`、偏航 `18°`）并沿 Z 轴扫描 `168 mm` 外缸筒与内活塞杆。视图拆解、孤立与剖切仅改变显示，右侧位姿、JSON 与 CSV 导出始终以完整机构为准。相关拆解与动态剖切交互参考了 [MechLab](https://github.com/zxy041013/mech-particle-lab)。
+点击 **粒子剖切（`P`）**。WebGL 从机械臂和平台的实际网格采样约 24,000 个表面点，剖切平面直接与三角面相交，保留通孔与杆件之间的间隙。Canvas 使用简化的教学几何。
+- **单件查看与拆解**　点击部件或从 **高亮部件** 中选择，点击 **仅看此件** 或 **恢复整机**。用 **拆解 / 聚合** 对照装配关系。
+- **显示样式**　可在表面粒子、工程蓝图、星云粒子之间切换，支持暗色与出版白底。
+- **动态剖切**　沿 X、Y 或 Z 轴手动拖动或自动扫描，支持反向保留。选择 **六支链剖切示例**，观察 Stewart 平台的缸筒和活塞杆。剖切和拆解不改变位姿计算、JSON 报告或 CSV 导出。交互设计参考了 [MechLab](https://github.com/zxy041013/mech-particle-lab)。
 
 ### 机构参考
 
@@ -150,4 +173,8 @@ time_s,J1_deg,J2_deg,J3_mm
 node --test
 ```
 
-105 项自动化测试覆盖 AXIAL 网格与笔尖对齐、六边形闭合、跳帧与回拖、首段朝向、肩高、运动学与轨迹、粒子交互、关节限位、跨页面精度、中文建模、STL 和 URDF、三轴练习文件、完整场景重载、CSV 插值与异常输入，以及旋转和移动混合关节的静力平衡。
+123 项自动化测试涵盖外壳与关节轴线对齐、工具接触点、杆件长度、网格剖切、演示轨迹、关节限位、逆解、场景重载、URDF、STL 和静载估算。
+
+## 维护三维模型
+
+运行网页只需仓库内的静态文件。要重新生成模块化零件，可用 Blender 5.3 在仓库根目录执行 `blender -b --factory-startup -t 3 -P tools/build-studio-parts.py`。生成的 `assets/studio-parts.js` 由 `studio-hardware.js` 装配，`studio-surface.js` 负责粒子采样与剖切，`studio-demos.js` 定义动作和教学提示。

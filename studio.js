@@ -22,7 +22,7 @@
   };
   const stewartDemoPose = [20, -15, 250, 15, -12, 18];
   const deltaIkRanges = [[-130, 130], [-130, 130], [110, 270]];
-  let topology = 'serial', model = configurations.serial, inspected = '', workspaceVisible = true;
+  let topology = 'serial', model = configurations.serial, inspected = '', workspaceVisible = false;
   let deltaMode = 'fk';
   let deltaTarget = [0, 0, 195];
   let deltaIkError = '';
@@ -225,7 +225,94 @@
     }
   }
 
+  // Parallel lessons drive task-space coordinates or independent branches.
+  // Serial lessons go through the normal CSV player and its limit checks.
+  let sequence;
+  function stopSequence() {
+    if (!sequence) return;
+    cancelAnimationFrame(sequence.frame);
+    sequence = undefined;
+    $('replay-hud').hidden = true;
+  }
+
+  function sequenceReadout() {
+    const {time, duration, frame, action} = sequence;
+    $('replay-hud').hidden = false;
+    $('replay-source').textContent = action;
+    $('replay-clock').textContent = `${time.toFixed(2)} / ${duration.toFixed(2)} s`;
+    $('replay-meter').style.transform = `scaleX(${time / duration})`;
+    $('replay-seek').max = duration;
+    $('replay-seek').value = time;
+    $('replay-toggle').textContent = frame != null ? '暂停回放' : time >= duration ? '重新播放' : '继续播放';
+  }
+
+  function seekSequence(t, fit = false) {
+    sequence.time = Math.max(0, Math.min(sequence.duration,t));
+    const values = StudioDemos.sample(sequence.id, sequence.time);
+    if (topology === 'parallel') {
+      model.branches.forEach((leg,i) => {
+        leg[0].value = values[i];
+        updateSlider(groups.querySelector(`.joint[data-group="${i}"] [data-action="value"]`),leg[0]);
+      });
+      const lift = config.querySelector('[data-action="lift"]');
+      lift.value = values[0];
+      lift.parentElement.querySelector('output').textContent = liftReadout(values[0]);
+    } else {
+      const delta = topology === 'delta';
+      if (delta) {
+        const solution = DeltaRobot.inverse(values);
+        if (solution.kind !== 'valid') {
+          stopSequence();
+          deltaIkError = '演示目标超出当前构型的可达范围';
+          renderDeltaIkReadout();
+          return;
+        }
+        deltaTarget = values;
+        mechanisms.delta.values = solution.angles;
+        renderDeltaIkReadout();
+      } else mechanisms.stewart.values = values;
+      const fields = config.querySelectorAll(delta ? '[data-delta-ik-axis]' : '[data-mechanism-index]');
+      fields.forEach((input,i) => {
+        input.value = values[i];
+        input.parentElement.querySelector('output').textContent = format(values[i],1) + (delta ? ' mm' : mechanisms.stewart.units[i]);
+      });
+    }
+    renderPose(fit,true);
+    sequenceReadout();
+  }
+
+  function playSequence() {
+    const current = sequence;
+    if (current.time >= current.duration) seekSequence(0);
+    const start = performance.now() - current.time * 1000;
+    function tick(now) {
+      if (sequence !== current) return;
+      const time = (now-start)/1000;
+      current.frame = time < current.duration ? requestAnimationFrame(tick) : undefined;
+      seekSequence(time);
+    }
+    current.frame = requestAnimationFrame(tick);
+    sequenceReadout();
+  }
+
+  function pauseSequence() {
+    cancelAnimationFrame(sequence.frame);
+    sequence.frame = undefined;
+    sequenceReadout();
+  }
+
+  $('replay-toggle').addEventListener('click', () => {
+    if (sequence) sequence.frame != null ? pauseSequence() : playSequence();
+  });
+  $('replay-seek').addEventListener('input', event => {
+    if (!sequence) return;
+    const t = event.target.valueAsNumber;
+    pauseSequence();
+    seekSequence(t);
+  });
+
   function stopDemoMotion() {
+    stopSequence();
     if (demoMotionFrame !== undefined) {
       cancelAnimationFrame(demoMotionFrame);
       demoMotionFrame = undefined;
@@ -242,6 +329,7 @@
 
   function startDemoMotion() {
     if (demoMotionFrame !== undefined || particleMode || topology === 'parallel') return;
+    stopSequence();
     engineering.interrupt();
     if (!trailEnabled) {
       trailEnabled = true;
@@ -283,6 +371,7 @@
   }
 
   function handleGizmoDrag(nextTarget) {
+    stopSequence();
     engineering.interrupt();
     if (topology === 'serial' && typeof RobotStudio.solveSerialIK === 'function') {
       const solved = RobotStudio.solveSerialIK(model, nextTarget, { method: ikSolverMethod, maxIter: ikSolverMethod === 'ccd' ? 32 : 26, tolerance: 0.35 });
@@ -336,7 +425,9 @@
 
   function renderView(result, fit, deferWorkspace = false) {
     engineering.sync(topology === 'serial', result, currentReport, particleMode);
-    if (topology === 'serial' && !particleMode && StudioPresets.isAxial(model.wrist)) {
+    if (sequence && !particleMode) result.showcase = StudioDemos.frame(sequence.id,sequence.time,currentReport.positionMm);
+    if (topology === 'serial') result.joints = model.wrist;
+    if (topology === 'serial' && StudioPresets.isAxial(model.wrist)) {
       result.axial = model.wrist;
     }
     $('inspect-bar').hidden = particleMode || Boolean(result.mechanism);
@@ -365,8 +456,8 @@
     if (demoBtn) {
       demoBtn.hidden = particleMode || topology === 'parallel';
       if (demoMotionFrame === undefined) {
-        demoBtn.textContent = engineering.axialActive ? '重画六边形' : '自动演示';
-        demoBtn.title = engineering.axialActive ? '从起点重新绘制六边形 (D)' : '启动 3D 空间 8 字形自动追踪演示 (D)';
+        demoBtn.textContent = engineering.drawing === 'axial' ? '重画六边形' : engineering.drawing ? '重画圆周' : '自动演示';
+        demoBtn.title = engineering.drawing ? '从起点重新绘制 (D)' : '启动 3D 空间 8 字形自动追踪演示 (D)';
       }
     }
     const trailBtn = $('trail-toggle');
@@ -378,11 +469,19 @@
       view.pushTrailPoint?.(currentReport.positionMm);
     }
     updateTelemetryHud();
-    $('robot-view').parentElement.classList.toggle('axial-stage', Boolean(result.axialStroke));
-    if (result.axialStroke) {
+    $('robot-view').parentElement.classList.toggle('axial-stage', Boolean(result.showcase));
+    if (result.showcase) {
+      const {id,phase} = result.showcase;
       $('hud-mode-badge').dataset.mode = 'demo';
-      $('hud-mode-badge').textContent = 'AXIAL · 6R';
-      $('hud-solver-text').textContent = 'RoboLab 六边形 · 98 mm';
+      $('hud-mode-badge').textContent = id === 'axial' ? 'AXIAL · 6R' : StudioDemos.get(id).name;
+      $('hud-solver-text').textContent = id === 'axial' ? 'RoboLab 六边形 · 98 mm'
+        : id === 'puma-6dof' ? '圆周 · R45 mm'
+        : id === 'practice' ? `J3 · ${format(model.wrist[2].value,1)} / 60 mm`
+        : id === 'assembly' ? `J4 保持推力 ${format(currentReport.staticEstimate.efforts[3].holding,2)} N`
+        : id === 'parallel' ? $('closure-error').textContent
+        : id === 'stewart-sim' ? `${currentReport.legs.filter(l => l.withinStroke).length} / 6 缸在行程内`
+        : id === 'ur-6dof' ? `TCP 偏移 ${format(result.showcase.drift,4)} mm`
+        : '模拟 · ' + phase;
     }
     const gizmoBtn = $('gizmo-toggle');
     if (gizmoBtn) gizmoBtn.hidden = particleMode || topology === 'parallel';
@@ -420,7 +519,7 @@
       view.update(result, fit, inspected, workspace);
       return;
     }
-    const parts = StudioParticles.build(result);
+    const parts = StudioParticles.build(result, view.surfaceSamples?.(result));
     const options = Array.from(particleSelect.options).slice(1);
     if (options.length !== parts.length || parts.some((part, i) =>
       part.id !== options[i].value || part.label !== options[i].text)) {
@@ -772,6 +871,7 @@
     const sel = $('preset-select');
     if (sel && sel.querySelector('option[value="custom"]')) {
       sel.value = 'custom';
+      updatePresetAction();
     }
     const note = $('preset-note');
     if (note && noteText) note.textContent = noteText;
@@ -803,7 +903,7 @@
     const { action } = event.target.dataset;
     if (action !== 'value') return;
     engineering.interrupt();
-    if (demoMotionFrame !== undefined) stopDemoMotion();
+    if (sequence || demoMotionFrame !== undefined) stopDemoMotion();
     const row = event.target.closest('.joint');
     const joint = jointsFor(row.dataset.group)[Number(row.dataset.index)];
     joint.value = Number(event.target.value);
@@ -933,7 +1033,9 @@
 
   $('effector-select')?.addEventListener('change', event => {
     engineering.interrupt();
+    engineering.clearPreset();
     view.setEffector?.(event.target.value);
+    renderPose(false);
   });
 
   $('projection-toggle')?.addEventListener('click', event => {
@@ -1051,6 +1153,7 @@
     if (modeBtn && topology === 'delta') {
       const nextMode = modeBtn.dataset.deltaMode;
       if (nextMode !== deltaMode) {
+        stopSequence();
         deltaMode = nextMode;
         deltaIkError = '';
         if (deltaMode === 'ik') {
@@ -1092,6 +1195,7 @@
   groups.addEventListener('change', applyJointSettings);
   groups.addEventListener('input', applyJointValue);
   config.addEventListener('input', event => {
+    stopSequence();
     const mechanism = mechanisms[topology];
     const ikAxis = event.target.dataset.deltaIkAxis;
     if (topology === 'delta' && ikAxis !== undefined) {
@@ -1242,35 +1346,96 @@
   poseMatrixEl?.addEventListener('pointerleave', () => setMatrixColHighlight(''));
 
   // Phase 4: Industrial Robot Preset Gallery
-  function prepareAxialView() {
+  function prepareDemoView(draw) {
     workspaceVisible = false;
     $('workspace-toggle').setAttribute('aria-pressed', 'false');
     if (particleMode) $('particle-toggle').click();
     if (ellipsoidEnabled) $('ellipsoid-toggle').click();
     if (gizmoEnabled) $('gizmo-toggle').click();
-    if (!trailEnabled) $('trail-toggle').click();
+    if (draw !== trailEnabled) $('trail-toggle').click();
   }
 
   const presetSelect = $('preset-select');
   const presetNote = $('preset-note');
+  const library = $('demo-library');
+  function openLibrary(fromGalleryLink = false) {
+    if (demoMotionFrame != null) stopDemoMotion();
+    engineering.pause();
+    if (sequence) pauseSequence();
+    // Only the very first visit through the gallery URL can replace this tab.
+    $('library-description').textContent = fromGalleryLink
+      ? '选择构型即可播放。拖动时间轴，观察关节与末端的联动。'
+      : '在新标签页中播放，当前工作台会保留。';
+    if (!$('demo-cards').childElementCount) {
+      for (const {id,name,action,duration,note} of StudioDemos.clips) {
+        const link = document.createElement('a');
+        link.href = 'studio.html?example=' + id;
+        link.rel = 'noopener';
+        link.title = note;
+        link.innerHTML = `<div class="demo-picture"><img src="assets/demos/${id}.webp" alt=""><span>${duration} s</span></div>
+          <strong>${name}</strong><div class="demo-action">${action}<svg viewBox="0 0 12 14" width="12" height="14" fill="currentColor" aria-hidden="true"><path d="M2 2 10 7 2 12Z"/></svg></div>`;
+        $('demo-cards').append(link);
+      }
+    }
+    for (const link of $('demo-cards').children) link.target = fromGalleryLink ? '_self' : '_blank';
+    library.showModal();
+  }
+  $('open-demos').addEventListener('click', () => openLibrary());
+  $('browse-demos').addEventListener('click', () => openLibrary());
+  $('close-demos').addEventListener('click', () => library.close());
+  library.addEventListener('click', event => {
+    if (event.target !== library) return;
+    const box = library.getBoundingClientRect();
+    if (event.clientX < box.left || event.clientX > box.right ||
+        event.clientY < box.top || event.clientY > box.bottom) library.close();
+  });
+
+  function updatePresetAction() {
+    const button = $('play-preset');
+    const fallback = {delta:'delta-pick', stewart:'stewart-sim', parallel:'parallel'};
+    const item = StudioDemos.get(presetSelect.value) || StudioDemos.get(fallback[topology]);
+    button.hidden = !item || item.id === 'axial';
+    if (!item) return;
+    button.dataset.demo = item.id;
+    button.querySelector('span').textContent = item.action;
+    button.title = '加载预设并播放 · ' + item.note;
+    button.setAttribute('aria-label', '演示' + item.name + ' · ' + item.action);
+  }
+
+  function focusStage() {
+    const rect = $('robot-view').parentElement.getBoundingClientRect();
+    const header = document.querySelector('.workbench-header').offsetHeight + 8;
+    if (rect.bottom > innerHeight || rect.top < header) {
+      const top = Math.max(header, (innerHeight + header - rect.height) / 2);
+      window.scrollBy({ top: rect.top - top, behavior: 'instant' });
+    }
+  }
+
   if (presetSelect && typeof StudioPresets !== 'undefined') {
     const allPresets = StudioPresets.list();
+    allPresets.push({ id:'parallel', topology:'parallel', name:'三支链闭环误差练习', note:StudioDemos.get('parallel').note },
+      StudioDemos.practice());
     presetSelect.innerHTML = allPresets.map(p => `<option value="${p.id}">${p.name}</option>`).join('')
+      + '<option value="assembly" hidden>五轴装配工位</option>'
       + '<option value="custom" hidden>自定义 / 导入构型</option>';
     if (incomingHandoffNote) {
       markCustomPreset(incomingHandoffNote);
     } else if (presetNote && allPresets[0]) {
       presetNote.textContent = allPresets[0].note;
     }
+    updatePresetAction();
     let request = 0;
-    async function applyPreset() {
-      const preset = StudioPresets.get(presetSelect.value);
+    async function applyPreset(play = false) {
+      const preset = allPresets.find(p => p.id === presetSelect.value);
       if (!preset) return;
       const ticket = ++request;
       engineering.interrupt();
+      engineering.clearPreset();
       stopCutScan();
       stopDemoMotion();
+      updatePresetAction();
       if (preset.id === 'axial') {
+        play = true;
         if (view.engine === 'webgl') {
           presetNote.textContent = '正在载入 AXIAL 六轴臂…';
           $('hud-solver-text').textContent = presetNote.textContent;
@@ -1278,8 +1443,8 @@
           if (request !== ticket || presetSelect.value !== 'axial') return;
           if (!ready) preset.note = '影片外壳未载入，使用通用六轴模型演示。';
         }
-        prepareAxialView();
       }
+      if (play) prepareDemoView(preset.effector === 'laser');
       view.clearTrail?.();
       lastIkStats = null;
       referencePosition = null;
@@ -1287,7 +1452,8 @@
       particlePart = '';
       particleIsolated = false;
       deltaIkError = '';
-      if (presetNote) presetNote.textContent = preset.note;
+      const clip = StudioDemos.get(preset.id);
+      if (presetNote) presetNote.textContent = play ? clip.note : preset.note;
       topology = preset.topology;
       if (preset.topology === 'serial') {
         model = configurations.serial;
@@ -1305,21 +1471,42 @@
         }
       } else if (preset.topology === 'stewart') {
         if (preset.pose) mechanisms.stewart.values = preset.pose.slice();
+      } else if (preset.topology === 'parallel') {
+        model = configurations.parallel;
+        model.branches = [makeLeg(),makeLeg(),makeLeg()];
+        model.wrist = [];
       }
-      $('closure-details').open = Boolean(mechanisms[topology]);
+      $('closure-details').open = Boolean(mechanisms[topology]) || topology === 'parallel';
       renderConfiguration(false);
       renderPose(true);
-      if (preset.id === 'axial') {
-        engineering.axial(preset);
-        const rect = $('robot-view').getBoundingClientRect();
-        const header = document.querySelector('.workbench-header').offsetHeight + 8;
-        if (rect.bottom > innerHeight || rect.top < header) {
-          const top = Math.max(header, (innerHeight + header - rect.height) / 2);
-          window.scrollBy({ top: rect.top - top, behavior: 'instant' });
+      if (play) {
+        if (topology === 'serial') engineering.playPreset(preset.id);
+        else {
+          sequence = {...clip, time:0};
+          seekSequence(0,true);
+          if (sequence) playSequence();
         }
+        focusStage();
       }
     }
-    presetSelect.addEventListener('change', applyPreset);
+    presetSelect.addEventListener('change', () => applyPreset());
+    $('play-preset').addEventListener('click', event => {
+      const id = event.currentTarget.dataset.demo;
+      if (id === 'assembly') {
+        prepareDemoView(false);
+        engineering.playPreset(id);
+        focusStage();
+        return;
+      }
+      if (engineering.hasObjects && ['default-4dof','scara-4dof'].includes(id)) {
+        // The two transfer seats have fixed heights. An imported table could
+        // intersect them. Leave the user's workcell untouched in this tab.
+        window.open('studio.html?example='+id,'_blank','noopener');
+        return;
+      }
+      presetSelect.value = id;
+      applyPreset(true);
+    });
     $('axial-demo').addEventListener('click', () => {
       presetSelect.value = 'axial';
       applyPreset();
@@ -1336,6 +1523,7 @@
   });
 
   window.addEventListener('keydown', event => {
+    if (library.open) return;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     const tag = document.activeElement?.tagName;
     if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
@@ -1376,7 +1564,7 @@
   });
 
   $('demo-motion-toggle')?.addEventListener('click', () => {
-    if (engineering.axialActive) {
+    if (engineering.drawing) {
       if (!trailEnabled) $('trail-toggle').click();
       $('track-rewind').click();
       $('track-play').click();
@@ -1396,12 +1584,11 @@
     $('urdf-file-input')?.click();
   });
 
-  function replaceArm(joints, effector, note, recording) {
+  function replaceArm(joints, effector, note, clip) {
     stopCutScan();
     stopDemoMotion();
     const axial = StudioPresets.isAxial(joints) && effector === 'laser';
-    const film = axial && recording === StudioPresets.get('axial').csv;
-    if (film) prepareAxialView();
+    if (clip) prepareDemoView(effector === 'laser');
     view.clearTrail?.();
     topology = 'serial';
     model = configurations.serial;
@@ -1412,7 +1599,10 @@
     $('effector-select').value = effector;
     view.setEffector?.(effector);
     markCustomPreset(note);
-    if (film) presetSelect.value = 'axial';
+    if (clip) {
+      presetSelect.value = clip;
+      updatePresetAction();
+    }
     renderConfiguration(false);
     renderPose(true);
     if (axial && view.engine === 'webgl' && typeof AxialMeshes === 'undefined') {
@@ -1470,14 +1660,18 @@
   });
 
   const example = !incomingHandoffNote && new URLSearchParams(location.search).get('example');
-  if (example === 'axial') {
-    $('axial-demo').click();
-  } else if (example === 'workcell') {
-    workspaceVisible = false;
-    $('workspace-toggle').setAttribute('aria-pressed', 'false');
-    engineering.demo();
+  if (example === 'workcell' || example === 'assembly') {
+    engineering.demo(example === 'assembly');
+    presetSelect.value = 'assembly';
+    updatePresetAction();
+    if (example === 'assembly') focusStage();
+  } else if (StudioDemos.get(example)) {
+    presetSelect.value = example;
+    updatePresetAction();
+    $('play-preset').click();
   } else {
     renderConfiguration(false);
     renderPose(true);
+    if (example === 'gallery') openLibrary(true);
   }
 })();

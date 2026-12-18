@@ -33,7 +33,7 @@ const StudioAxial = (() => {
     return Uint8Array.from(binary, c => c.charCodeAt(0));
   }
 
-  function rigidBody(data, key) {
+  function decodeGeometry(data) {
     const packed = new DataView(decode(data.vertices).buffer);
     const count = packed.byteLength / 9;
     const positions = new Float32Array(count * 3);
@@ -48,6 +48,11 @@ const StudioAxial = (() => {
     geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3, true));
     geometry.setIndex(new THREE.BufferAttribute(new Uint16Array(decode(data.indices).buffer), 1));
+    return geometry;
+  }
+
+  function rigidBody(data, key) {
+    const geometry = decodeGeometry(data);
     let offset = 0;
     const materials = data.groups.map(([id, size], index) => {
       geometry.addGroup(offset, size, index);
@@ -67,10 +72,13 @@ const StudioAxial = (() => {
 
   function build(joints) {
     const root = new THREE.Group();
-    root.add(rigidBody(AxialMeshes[0], 'wrist:0'));
+    const base = rigidBody(AxialMeshes[0], 'wrist:0');
+    base.userData.particleId = 'base-0';
+    root.add(base);
     let parent = root;
     const axes = joints.map((joint, i) => {
       const part = rigidBody(AxialMeshes[i + 1], 'wrist:' + i);
+      part.userData.particleId = 'joint-0-'+i;
       if (i) {
         const prev = joints[i - 1];
         part.position[(prev.linkAxis ?? 'X').toLowerCase()] = prev.length;
@@ -111,7 +119,9 @@ const StudioAxial = (() => {
     const up = new THREE.Vector3(0, 1, 0);
     const delta = new THREE.Vector3();
     const part = new THREE.Object3D();
-    function draw(points) {
+    function draw(points, thickness = 1) {
+      part.scale.x = part.scale.z = thickness;
+      glow.scale.set(38*thickness,38*thickness,1);
       let n = 0;
       for (let i = 1; i < points.length; i++) {
         const [x, y, z] = points[i - 1];
@@ -119,7 +129,7 @@ const StudioAxial = (() => {
         const length = delta.length();
         if (length < .0001) continue;
         part.position.addScaledVector(delta, .5);
-        part.scale.y = length + .36;
+        part.scale.y = length + .36*thickness;
         part.quaternion.setFromUnitVectors(up, delta.normalize());
         part.updateMatrix();
         for (const mesh of layers) mesh.setMatrixAt(n, part.matrix);
@@ -138,5 +148,5 @@ const StudioAxial = (() => {
   function framing() {
     return { yaw: 25 * Math.PI / 180, pitch: .105, zoom: 1, center: [178, -39, 218], radius: 342 };
   }
-  return { load, build, buildStroke, framing };
+  return { load, build, buildStroke, framing, decodeGeometry, finishes };
 })();

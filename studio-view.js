@@ -10,6 +10,31 @@ function createStudioView(canvas, onSelect, onParticleSelect) {
   return createCanvasStudioView(canvas, onSelect, onParticleSelect);
 }
 
+// Frame the entire motion once. Manual orbit and zoom remain live during playback.
+function studioDemoCamera(sceneData, workspaceData, particleParts, canvas) {
+  const id = sceneData.showcase?.id;
+  if (!id || workspaceData || particleParts) return;
+  if (id !== 'assembly' && sceneData.engineering?.objects.some(o => o.visible)) return;
+  if (id === 'axial') return StudioAxial.framing();
+  // [azimuth, elevation, aim in mm, radius, minimum horizontal clearance]
+  const camera = {
+    'default-4dof': [.47,.31,[106,48,55],184,206],
+    'scara-4dof': [.39,.31,[123,0,-55],245,264],
+    'ur-6dof': [.97,.24,[104,70,91],164,198],
+    'puma-6dof': [.99,.16,[105,75,99],170,204],
+    'delta-pick': [.27,.13,[0,0,204],302,314],
+    'stewart-sim': [.59,.34,[0,0,117],279,281],
+    parallel: [.88,.27,[0,0,44],279,283],
+    practice: [.54,.27,[105,0,132],220,216],
+    assembly: [.4,.265,[30,0,36],460,510]
+  }[id];
+  if (!camera) return;
+  const [yaw,pitch,center,height,width] = camera;
+  const aspect = canvas.clientWidth / Math.max(1,canvas.clientHeight);
+  const radius = Math.max(height, width/Math.max(1,aspect)) * (canvas.clientWidth < 485 ? 1.045 : 1);
+  return {yaw,pitch,center,radius,zoom:1};
+}
+
 function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
   const { add, subtract, scale, jointRange, jointBounds } = RobotStudio;
   let renderer;
@@ -72,22 +97,15 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
   groundPlane.position.z = -0.15;
   threeScene.add(groundPlane);
 
-  const stageMat = new THREE.MeshStandardMaterial({
-    color: 0x13222e,
-    roughness: 0.84,
-    metalness: 0.14,
-    transparent: true,
-    opacity: 0.62
-  });
-  const stageDisc = new THREE.Mesh(new THREE.CircleGeometry(560, 64), stageMat);
-  stageDisc.receiveShadow = true;
-  stageDisc.position.z = -0.35;
-  threeScene.add(stageDisc);
+  const hardware = typeof StudioParts !== 'undefined' && typeof StudioHardware !== 'undefined'
+    ? StudioHardware.create() : null;
+  if (hardware) threeScene.add(hardware.root);
 
   // World grid group & content groups
   const gridGroup = new THREE.Group();
   const workspaceGroup = new THREE.Group();
   const modelGroup = new THREE.Group();
+  const axialLoads = new THREE.Group();
   const workcell = new THREE.Group();
   threeScene.add(workcell);
   let lastObjects, lastPicked, axialRig, axialStroke;
@@ -112,7 +130,7 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
 
   const cameraState = {
     yaw: 0.72,
-    pitch: 0.5,
+    pitch: 0.3,
     zoom: 1,
     center: [0, 0, 100],
     radius: 260
@@ -162,15 +180,24 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
   const crispSprite = makeDiscTexture(false);
   const softSprite = makeDiscTexture(true);
 
+  // Three releases a shader program when its last material is disposed.
+  // Let the current synchronous render bind replacement materials first.
+  const retired = new Set();
+  function releaseMaterials() {
+    for (const material of retired) material.dispose();
+    retired.clear();
+  }
+
   function clearGroup(group) {
     while (group.children.length) {
       const child = group.children.pop();
       child.traverse?.(node => {
         if (node.isInstancedMesh) node.dispose();
-        if (node.geometry) node.geometry.dispose();
+        if (node.geometry && !node.geometry.userData.scanBuffer) node.geometry.dispose();
         if (node.material && node.material !== shadowMat && !Object.values(mats).includes(node.material) && !mats.accents.includes(node.material)) {
-          if (Array.isArray(node.material)) node.material.forEach(m => m.dispose());
-          else node.material.dispose();
+          if (!retired.size) queueMicrotask(releaseMaterials);
+          if (Array.isArray(node.material)) node.material.forEach(m => retired.add(m));
+          else retired.add(node.material);
         }
       });
     }
@@ -204,10 +231,12 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
       vertexColors: true,
       transparent: true,
       opacity: table ? (light ? 0.7 : 0.31) : particleParts ? (isBlue ? 0.72 : 0.35)
-        : sceneData?.axial ? .32 : (light ? 0.85 : 0.7)
+        : light ? .65 : .32
     });
     const grid = new THREE.LineSegments(g, mat);
     if (table) grid.position.z = table.pos[2] - 0.2;
+    else if (hardware && !particleParts) grid.position.z = StudioHardware.floor(sceneData);
+    groundPlane.position.z = grid.position.z - .15;
     gridGroup.add(grid);
 
     // Small world origin axes
@@ -269,7 +298,20 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
     workspaceGroup.add(new THREE.Points(geom, mat));
   }
 
+  let particleFilmRig;
+  function surfaceSamples(result) {
+    if (!hardware || typeof StudioSurface === 'undefined') return;
+    if (result.axial && currentEffector === 'laser' && typeof AxialMeshes !== 'undefined') {
+      particleFilmRig ??= StudioAxial.build(result.axial);
+      particleFilmRig.pose(result.axial,'');
+      return StudioSurface.sample(particleFilmRig.root);
+    }
+    hardware.update(result,currentEffector,'');
+    return StudioSurface.sample(hardware.root);
+  }
+
   function rebuildModels() {
+    if (hardware) hardware.root.visible = false;
     const { objects, picked } = sceneData?.engineering || {};
     if (objects !== lastObjects || picked !== lastPicked) {
       clearGroup(workcell);
@@ -284,14 +326,22 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
       if (!axialRig) {
         clearGroup(modelGroup);
         axialRig = StudioAxial.build(sceneData.axial);
-        modelGroup.add(axialRig.root);
+        modelGroup.add(axialRig.root, axialLoads);
       }
       axialRig.pose(sceneData.axial, inspected);
+      clearGroup(axialLoads);
+      if (sceneData.engineering?.arrows) StudioModels.showLoads(axialLoads, sceneData.engineering.arrows);
       return;
     }
     axialRig = undefined;
     clearGroup(modelGroup);
     if (!sceneData || particleParts) return;
+    if (hardware) {
+      hardware.update(sceneData, currentEffector, inspected);
+      hardware.root.visible = true;
+      modelGroup.add(StudioHardware.guides(sceneData, currentTheme, inspected, mats));
+      return;
+    }
     const opts = { theme: currentTheme, effector: currentEffector };
     if (sceneData.mechanism) {
       const built = sceneData.mechanism.topology === 'delta'
@@ -303,11 +353,38 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
     }
   }
 
+  // A continuous cut changes the number of visible points and edges every
+  // frame. Reuse their GPU buffers until the underlying robot pose changes.
+  const scanBuffers = new Map();
+  function scanGeometry(key, positions, colors) {
+    let g = scanBuffers.get(key);
+    if (!g || g.attributes.position.array.length < positions.length) {
+      g?.dispose();
+      g = new THREE.BufferGeometry();
+      const capacity = 3 * 2 ** Math.ceil(Math.log2(positions.length / 3));
+      const attribute = () => new THREE.BufferAttribute(new Float32Array(capacity), 3)
+        .setUsage(THREE.DynamicDrawUsage);
+      g.setAttribute('position', attribute());
+      if (colors) g.setAttribute('color', attribute());
+      g.userData.scanBuffer = true;
+      scanBuffers.set(key, g);
+    }
+    function write(attr, values) {
+      attr.array.set(values);
+      attr.updateRange.count = values.length;
+      attr.needsUpdate = true;
+    }
+    write(g.attributes.position, positions);
+    if (colors) write(g.attributes.color, colors);
+    g.setDrawRange(0, positions.length / 3);
+    g.boundingSphere = null;
+    return g;
+  }
+
   function rebuildParticles() {
     clearGroup(particleGroup);
     const hasParticles = Boolean(particleParts);
     const table = sceneData?.engineering?.objects.some(item => item.visible && item.kind === 'table');
-    stageDisc.visible = !hasParticles && !table && !sceneData?.axial;
     groundPlane.visible = !hasParticles && !table;
     if (!particleParts) return;
     const light = currentTheme === 'light';
@@ -326,23 +403,14 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
         c[v] = ranges[v][j] + (j ? pad : -pad);
         return new THREE.Vector3(...c);
       });
-      const frameLoop = new THREE.BufferGeometry().setFromPoints([...corners, corners[0]]);
+      const frameLoop = scanGeometry('plane-frame', [...corners, corners[0]].flatMap(p => p.toArray()));
       particleGroup.add(new THREE.Line(frameLoop, new THREE.LineBasicMaterial({
         color: particleStyle === 'blueprint' ? (light ? 0x0284c7 : 0x5cc8ff) : (light ? 0xb45309 : 0xffd48a),
         transparent: true,
         opacity: separation > 0 ? 0.5 : 0.88
       })));
       // Translucent cutting plane quad
-      const quadGeom = new THREE.BufferGeometry();
-      const qVerts = new Float32Array([
-        corners[0].x, corners[0].y, corners[0].z,
-        corners[1].x, corners[1].y, corners[1].z,
-        corners[2].x, corners[2].y, corners[2].z,
-        corners[0].x, corners[0].y, corners[0].z,
-        corners[2].x, corners[2].y, corners[2].z,
-        corners[3].x, corners[3].y, corners[3].z
-      ]);
-      quadGeom.setAttribute('position', new THREE.BufferAttribute(qVerts, 3));
+      const quadGeom = scanGeometry('plane', [0,1,2,0,2,3].flatMap(i => corners[i].toArray()));
       particleGroup.add(new THREE.Mesh(quadGeom, new THREE.MeshBasicMaterial({
         color: particleStyle === 'blueprint' ? (light ? 0x0284c7 : 0x38bdf8) : (light ? 0xd97706 : 0xe9b76a),
         transparent: true,
@@ -355,14 +423,14 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
     for (const part of activeParts) {
       const selected = part.id === inspected;
       const faded = !isolatedActive && Boolean(inspected) && !selected;
-      const shift = scale(part.separation, separation);
       const partObj = new THREE.Group();
+      partObj.userData.offset = part.separation;
 
       // Assembly guide line when exploded
-      if (separation > 0.03 && !faded) {
+      if (!faded) {
         const gLine = new THREE.BufferGeometry().setFromPoints([
-          new THREE.Vector3(...part.center),
-          new THREE.Vector3(...add(part.center, shift))
+          new THREE.Vector3(),
+          new THREE.Vector3(...part.separation)
         ]);
         const guide = new THREE.Line(gLine, new THREE.LineDashedMaterial({
           color: selected ? (light ? 0xb45309 : 0xffd782) : (light ? 0x33658a : 0x6ea6c4),
@@ -372,6 +440,8 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
           opacity: light ? 0.65 : 0.45
         }));
         guide.computeLineDistances();
+        guide.position.set(...part.center);
+        partObj.userData.guide = guide;
         particleGroup.add(guide);
       }
 
@@ -390,21 +460,20 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
       for (let i = 0; i < part.points.length; i++) {
         const pt = part.points[i];
         if (particleCut && !StudioParticles.kept(pt, particleCut)) continue;
-        const w = add(pt, shift);
-        positions.push(w[0], w[1], w[2]);
+        positions.push(pt[0], pt[1], pt[2]);
         const nearCut = particleCut && Math.abs(pt[particleCut.axis] - particleCut.value) < 4.5;
         const c = nearCut ? cutColor : baseColor;
-        colors.push(c.r, c.g, c.b);
+        const brightness = nearCut || isNebula || light ? 1 : part.shading?.[i] ?? 1;
+        colors.push(c.r*brightness, c.g*brightness, c.b*brightness);
       }
 
       if (positions.length) {
-        const pg = new THREE.BufferGeometry();
-        pg.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-        pg.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+        const pg = scanGeometry('points-' + part.id, positions, colors);
         const styleId = isNebula ? 2 : isBlue ? 1 : 0;
         const pMat = new THREE.ShaderMaterial({
           uniforms: {
-            uSize: { value: isNebula ? (selected ? 12.0 : 9.4) : isBlue ? (selected ? 6.0 : 4.5) : (selected ? 7.8 : 6.2) },
+            uSize: { value: (isNebula ? (selected ? 12.0 : 9.4) : isBlue ? (selected ? 6.0 : 4.5) : (selected ? 7.8 : 6.2))
+              * (part.shading ? (isNebula ? .66 : isBlue ? .61 : .88) : 1) },
             uOpacity: { value: faded ? (light ? 0.18 : 0.14) : (isNebula ? (light ? 0.88 : 0.72) : isBlue ? (light ? 0.90 : 0.80) : 0.96) },
             uStyle: { value: styleId },
             uLight: { value: light ? 1 : 0 },
@@ -473,16 +542,15 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
         for (const [wA, wB] of part.wires) {
           const clipped = StudioParticles.clipSegment(wA, wB, particleCut);
           if (!clipped) continue;
-          const a = add(clipped[0], shift), b = add(clipped[1], shift);
+          const [a,b] = clipped;
           wirePos.push(a[0], a[1], a[2], b[0], b[1], b[2]);
         }
         if (wirePos.length) {
-          const wg = new THREE.BufferGeometry();
-          wg.setAttribute('position', new THREE.Float32BufferAttribute(wirePos, 3));
+          const wg = scanGeometry('edges-' + part.id, wirePos);
           const wLines = new THREE.LineSegments(wg, new THREE.LineBasicMaterial({
             color: selected ? (light ? 0xc2410c : 0xffe8ad) : (light ? 0x0369a1 : 0x5cd6ff),
             transparent: true,
-            opacity: faded ? 0.18 : (light ? 0.88 : 0.78)
+            opacity: faded ? 0.15 : part.shading ? .48 : (light ? 0.88 : 0.78)
           }));
           wLines.userData.pickKey = part.id;
           partObj.add(wLines);
@@ -492,13 +560,11 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
       // Golden cutaway section edges
       if (particleCut) {
         const secPos = [];
-        for (const [eA, eB] of StudioParticles.section(part, particleCut)) {
-          const a = add(eA, shift), b = add(eB, shift);
+        for (const [a, b] of StudioParticles.section(part, particleCut)) {
           secPos.push(a[0], a[1], a[2], b[0], b[1], b[2]);
         }
         if (secPos.length) {
-          const sg = new THREE.BufferGeometry();
-          sg.setAttribute('position', new THREE.Float32BufferAttribute(secPos, 3));
+          const sg = scanGeometry('section-' + part.id, secPos);
           const sLines = new THREE.LineSegments(sg, new THREE.LineBasicMaterial({
             color: selected ? (light ? 0x9a3412 : 0xfff0ba) : (light ? 0xb45309 : 0xffd578),
             transparent: true,
@@ -507,8 +573,9 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
           sLines.userData.pickKey = part.id;
           partObj.add(sLines);
 
-          // Translucent section cap fan from section centroid
-          if (secPos.length >= 18) {
+          // Only cap simple teaching primitives. A fan across an assembly
+          // would seal through-bores and bridge gaps between separated rods.
+          if (!part.section && secPos.length >= 18) {
             let cx = 0, cy = 0, cz = 0;
             const nPts = secPos.length / 3;
             for (let k = 0; k < secPos.length; k += 3) {
@@ -536,6 +603,21 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
 
       particleGroup.add(partObj);
     }
+    positionParticles();
+  }
+
+  // Exploding an assembly is a rigid translation. Keep the point buffers,
+  // edge buffers and cut contours intact throughout the transition.
+  function positionParticles() {
+    for (const obj of particleGroup.children) {
+      const {offset,guide} = obj.userData;
+      if (!offset) continue;
+      obj.position.set(...offset).multiplyScalar(separation);
+      if (guide) {
+        guide.visible = separation > .03;
+        guide.scale.setScalar(separation);
+      }
+    }
   }
 
   function activeCamera() {
@@ -544,7 +626,8 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
 
   function updateCameraMatrices(width, height) {
     const aspect = width / Math.max(1, height);
-    const { yaw, pitch, zoom, center, radius } = cameraState;
+    const { yaw, pitch, zoom, center } = cameraState;
+    const radius = cameraState.radius * (1 + .36 * separation);
     const dist = (radius * 2.85) / zoom / Math.min(1, aspect);
     perspCamera.far = Math.max(8000, dist + 3 * radius);
     orthoCamera.far = perspCamera.far;
@@ -611,9 +694,10 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
 
   function fit(animate = false) {
     if (!sceneData) return;
-    if (sceneData.axialStroke && !workspaceData && !sceneData.engineering?.objects.some(o => o.visible)) {
+    const framing = studioDemoCamera(sceneData,workspaceData,particleParts,canvas);
+    if (framing) {
       cancelAnimationFrame(cameraAnimFrame);
-      Object.assign(targetCamera, StudioAxial.framing());
+      Object.assign(targetCamera, framing);
       if (animate) animateCameraToTarget();
       else {
         Object.assign(cameraState, targetCamera, { center: targetCamera.center.slice() });
@@ -639,6 +723,10 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
         }
       }
       if (sceneData.platform) points.push(...sceneData.platform.outline);
+      if (hardware?.root.visible && !sceneData.mechanism && !sceneData.platform) {
+        const bounds = new THREE.Box3().setFromObject(hardware.root);
+        if (!bounds.isEmpty()) points.push(bounds.min.toArray(),bounds.max.toArray());
+      }
       if (sceneData.mechanism) {
         const { legs, baseOutline = [], platformOutline = [] } = sceneData.mechanism;
         points.push(...baseOutline, ...platformOutline);
@@ -658,7 +746,7 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
       // A bounding-box diagonal overestimates the extent of a sparse arm and its reach cloud.
       const [cx, cy, cz] = targetCamera.center;
       const radius = points.reduce((r, [x,y,z]) => Math.max(r, Math.hypot(x-cx, y-cy, z-cz)), 0);
-      targetCamera.radius = Math.max(140, radius * 1.13);
+      targetCamera.radius = Math.max(140, radius * (canvas.clientWidth > canvas.clientHeight * 1.15 ? .91 : 1.07));
     } else {
       targetCamera.radius = Math.max(140, Math.hypot(...ranges.map(([lo, hi]) => hi - lo)) * 0.56);
     }
@@ -681,6 +769,10 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
     sceneData = result;
     workspaceData = reachable;
     inspected = selection;
+    if (particleParts && particleParts !== particle?.parts) {
+      for (const g of scanBuffers.values()) g.dispose();
+      scanBuffers.clear();
+    }
     particleParts = particle?.parts ?? null;
     particleStyle = particle?.style ?? 'surface';
     particleCut = particle?.cut ?? null;
@@ -710,10 +802,11 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
   }
 
   function setParticleDisplay({ style, cut, isolated = particleIsolated }) {
+    const gridChanged = particleStyle !== style;
     particleStyle = style;
     particleCut = cut;
     particleIsolated = Boolean(isolated && inspected);
-    rebuildGrid();
+    if (gridChanged) rebuildGrid();
     rebuildParticles();
     renderFrame();
   }
@@ -724,7 +817,7 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
     const target = Number(exploded);
     if (reducedMotion.matches) {
       separation = target;
-      rebuildParticles();
+      positionParticles();
       renderFrame();
       return;
     }
@@ -733,7 +826,7 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
       const p = Math.min(1, (now - started) / 520);
       const eased = p * p * (3 - 2 * p);
       separation = from + (target - from) * eased;
-      rebuildParticles();
+      positionParticles();
       renderFrame();
       explodeAnimFrame = p < 1 ? requestAnimationFrame(frame) : undefined;
     }
@@ -769,8 +862,6 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
     currentTheme = theme === 'light' ? 'light' : 'dark';
     mats = StudioModels.createMaterials(currentTheme);
     shadowMat.opacity = currentTheme === 'light' ? 0.20 : 0.38;
-    stageMat.color.setHex(currentTheme === 'light' ? 0xe5edf5 : 0x13222e);
-    stageMat.opacity = currentTheme === 'light' ? 0.55 : 0.62;
     hemiLight.intensity = currentTheme === 'light' ? 0.95 : 0.72;
     rebuildGrid();
     rebuildModels();
@@ -847,7 +938,7 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
         axialStroke = StudioAxial.buildStroke(softSprite, MAX_TRAIL_POINTS);
         trailGroup.add(axialStroke.root);
       }
-      axialStroke.draw(sceneData.axialStroke);
+      axialStroke.draw(sceneData.axialStroke, sceneData.showcase?.id === 'puma-6dof' ? .56 : 1);
       return;
     }
     axialStroke = undefined;
@@ -1097,7 +1188,8 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
     );
     raycaster.setFromCamera(ndc, activeCamera());
     const targetGroup = particleParts ? particleGroup : modelGroup;
-    const hits = raycaster.intersectObjects(particleParts ? targetGroup.children : [targetGroup, workcell], true);
+    const models = hardware?.root.visible ? [targetGroup, hardware.root, workcell] : [targetGroup, workcell];
+    const hits = raycaster.intersectObjects(particleParts ? targetGroup.children : models, true);
     let hitKey = '';
     for (const hit of hits) {
       if (hit.object.userData.cellIndex !== undefined) {
@@ -1157,6 +1249,7 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
     clearTrail,
     setTargetMarker,
     exportPNG,
+    surfaceSamples,
     engine: 'webgl'
   };
 }
@@ -1272,7 +1365,7 @@ function createCanvasStudioView(canvas, onSelect, onParticleSelect) {
       ctx.stroke();
     }
 
-    function plate(outline, below, tint) {
+    function plate(outline, below, tint, side) {
       const top = outline.map(project);
       const bottom = outline.map(p => project(add(p, below)));
       const drawTop = () => polygon(top, tint, '#5a7786');
@@ -1283,7 +1376,7 @@ function createCanvasStudioView(canvas, onSelect, onParticleSelect) {
       drawFarFace();
       top.forEach((p,i)=>{
         const next=(i+1)%outline.length;
-        polygon([p,top[next],bottom[next],bottom[i]], '#1a2c39', '#263e4e');
+        polygon([p,top[next],bottom[next],bottom[i]], side || '#1a2c39', side || '#263e4e');
       });
       drawNearFace();
     }
@@ -1337,6 +1430,9 @@ function createCanvasStudioView(canvas, onSelect, onParticleSelect) {
       polygon([end,add(back,scale([-dy,dx],3)),add(back,scale([dy,-dx],3))],color,color);
     }
 
+    const scara = typeof StudioHardware !== 'undefined' && StudioHardware.isScara(scene.joints);
+    const floor = !particleParts && !scene.platform && !scene.mechanism && typeof StudioHardware !== 'undefined'
+      ? StudioHardware.floor(scene) : 0;
     const extent=Math.max(camera.radius,240)+100;
     const step=extent>600?100:50;
     const range=Math.ceil(extent/step)*step;
@@ -1351,8 +1447,8 @@ function createCanvasStudioView(canvas, onSelect, onParticleSelect) {
     if (particleParts) ctx.globalAlpha = particleStyle === 'blueprint' ? 0.82 : (particleStyle === 'nebula' ? 0.32 : 0.44);
     const gridStroke = particleParts && particleStyle === 'blueprint' ? '#2c6c94' : '#2b4052';
     for (let tick=-range;tick<=range;tick+=step) {
-      line(project([-range,tick,0]),project([range,tick,0]),tick===0?'#6c5764':gridStroke);
-      line(project([tick,-range,0]),project([tick,range,0]),tick===0?'#456c67':gridStroke);
+      line(project([-range,tick,floor]),project([range,tick,floor]),tick===0?'#6c5764':gridStroke);
+      line(project([tick,-range,floor]),project([tick,range,floor]),tick===0?'#456c67':gridStroke);
     }
     if (particleParts) ctx.globalAlpha = 1;
     for (const obj of scene.engineering?.objects || []) {
@@ -1424,6 +1520,26 @@ function createCanvasStudioView(canvas, onSelect, onParticleSelect) {
       ctx.restore();
     }
 
+    const rim = (p,r) => Array.from({length:24},(_,i)=>add(p,[r*Math.cos(i*Math.PI/12),r*Math.sin(i*Math.PI/12),0]));
+    if (scara && floor < -100) {
+      plate(rim([0,0,floor+18],44),[0,0,-18],'#788d9d','#354f60');
+      plate(rim([0,0,0],22),[0,0,floor+18],'#cfdae2','#728e9e');
+    }
+    const transfer = scene.showcase?.transfer;
+    if (transfer && !scene.engineering?.objects.some(o=>o.kind==='table' && o.visible)) {
+      for (const seat of [transfer.source,transfer.destination]) {
+        const r=19*transfer.size;
+        plate(rim(add(seat,[0,0,-6]),r*.76),[0,0,floor-seat[2]+6],'#889baa','#6e8798');
+        plate(rim(seat,r),[0,0,-6],'#688599');
+      }
+      const top=add(transfer.position,[0,0,11]);
+      plate(rim(top,9*transfer.size),[0,0,-11],'#ffc270','#d98740');
+      polygon(rim(top,3*transfer.size).map(project),'#773e16','#f2ae72');
+      if (scene.mechanism?.center) {
+        const c=scene.mechanism.center;
+        tube(project(c),project(add(c,[0,0,-34])),'#d9e9eb',6*zoom);
+      }
+    }
     if (scene.mechanism) {
       drawMechanism(scene.mechanism);
       hitTargets = [];
@@ -1459,8 +1575,9 @@ function createCanvasStudioView(canvas, onSelect, onParticleSelect) {
       }
       if(segment.type==='P'){
         const pad = platform ? 0 : railAllowance;
-        const low=project(add(segment.origin,scale(segment.axis,segment.min-pad)));
-        const high=project(add(segment.origin,scale(segment.axis,segment.max+pad)));
+        const quill=scara;
+        const low=quill ? moving : project(add(segment.origin,scale(segment.axis,segment.min-pad)));
+        const high=quill ? project(add(segment.actuator,[0,0,140])) : project(add(segment.origin,scale(segment.axis,segment.max+pad)));
         if (platform) {
           line(low,high,'#738fa080',4);
           line(start,moving,'#aec3d4',2);
@@ -1878,8 +1995,9 @@ function createCanvasStudioView(canvas, onSelect, onParticleSelect) {
 
   function fit() {
     if (!scene) return;
-    if (scene.axialStroke && !workspace && !scene.engineering?.objects.some(o => o.visible)) {
-      Object.assign(camera, StudioAxial.framing(), { radius: 275 });
+    const framing = studioDemoCamera(scene,workspace,particleParts,canvas);
+    if (framing) {
+      Object.assign(camera, framing, { radius: framing.radius * .82 });
       draw();
       return;
     }

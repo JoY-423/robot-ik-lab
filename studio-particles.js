@@ -18,7 +18,7 @@ const StudioParticles = (() => {
     return [outline, opposite, ...sides];
   }
 
-  function cylinder(start, end, radius) {
+  function sampleCylinder(start, end, radius) {
     const axis = subtract(end, start);
     const length = Math.hypot(...axis);
     if (length < 1e-6) return { points: [], normals: [], edges: [], wires: [], faces: [] };
@@ -51,7 +51,7 @@ const StudioParticles = (() => {
     return { points, normals, edges, wires, faces: prismFaces(baseRing, axis) };
   }
 
-  function plate(outline, thickness) {
+  function samplePlate(outline, thickness) {
     const center = average(outline);
     const depth = Math.hypot(...thickness) || 1;
     const topNormal = scale(thickness, -1 / depth);
@@ -93,9 +93,16 @@ const StudioParticles = (() => {
     return { points, normals, edges, wires, faces: prismFaces(outline, thickness) };
   }
 
-  function build(scene) {
+  function build(scene, samples) {
     const parts = [];
+    const cylinder = samples ? () => null : sampleCylinder;
+    const plate = samples ? () => null : samplePlate;
     function part(id, label, color, ...shapes) {
+      if (samples) {
+        const surface = samples.get(id);
+        if (surface) parts.push(Object.assign(surface,{id,label,color,center:average(surface.points)}));
+        return;
+      }
       const points = shapes.flatMap(shape => shape.points);
       const normals = shapes.flatMap(shape => shape.normals ?? []);
       const edges = shapes.flatMap(shape => shape.edges ?? []);
@@ -176,7 +183,7 @@ const StudioParticles = (() => {
   function bounds(parts) {
     const ranges = [[Infinity, -Infinity], [Infinity, -Infinity], [Infinity, -Infinity]];
     for (const part of parts) {
-      const vertices = part.points.concat(part.faces.flat());
+      const vertices = part.extents ?? part.points.concat(part.faces.flat());
       for (const point of vertices) point.forEach((value, axis) => {
         const range = ranges[axis];
         range[0] = Math.min(range[0], value);
@@ -192,6 +199,7 @@ const StudioParticles = (() => {
   }
 
   function section(part, { axis, value }) {
+    if (part.section) return part.section({axis,value});
     const segments = [];
     for (const face of part.faces) {
       const distances = face.map(point => {

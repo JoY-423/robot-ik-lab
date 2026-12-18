@@ -4,13 +4,34 @@
 
 Configure serial and parallel robots in your browser, inspect forward and inverse kinematics, manipulability, and joint-limited trajectories. The project pairs a **3D Mechanism Workbench (PBR Studio)** with an **Inverse Kinematics Lab**, supports **Deep Space Dark / Publication Light** themes, bundles all dependencies locally for offline use, and lets you hand off serial arm configurations between workbenches in one click.
 
-[AXIAL six-axis hexagon demo](https://joy-423.github.io/robot-ik-lab/studio.html?example=axial) · [Five-axis workcell demo](https://joy-423.github.io/robot-ik-lab/studio.html?example=workcell) · [Open the 3D Mechanism Workbench](https://joy-423.github.io/robot-ik-lab/studio.html) · [Open the Inverse Kinematics Lab](https://joy-423.github.io/robot-ik-lab/)
+[**Open all 10 demos**](https://joy-423.github.io/robot-ik-lab/studio.html?example=gallery) · [3D Mechanism Workbench](https://joy-423.github.io/robot-ik-lab/studio.html) · [Inverse Kinematics Lab](https://joy-423.github.io/robot-ik-lab/)
 
 ## Classroom demos
 
+Open **机械臂演示库** on the home page and select a thumbnail to play a motion. In the workbench, choose a preset under **经典构型库** and press its ▶ action. Use the controls below the model to pause, scrub and replay. All ten demos run offline.
+
+[![Gallery of ten robot and workcell demonstrations](assets/studio-gallery.png)](https://joy-423.github.io/robot-ik-lab/studio.html?example=gallery)
+
+| Play | Time | What to look for |
+| --- | --- | --- |
+| [Telescopic arm · radial transfer](https://joy-423.github.io/robot-ik-lab/studio.html?example=default-4dof) | 6 s | J3 extends while the wrist keeps the gripper pointing down. |
+| [AXIAL · laser logo](https://joy-423.github.io/robot-ik-lab/studio.html?example=axial) | 4 s | Watch the laser tip trace the RoboLab hexagon in a vertical plane. |
+| [SCARA · planar assembly](https://joy-423.github.io/robot-ik-lab/studio.html?example=scara-4dof) | 6 s | The suction cup lifts the part, moves it horizontally and lowers it. |
+| [UR-style arm · pivot at the TCP](https://joy-423.github.io/robot-ik-lab/studio.html?example=ur-6dof) | 7 s | Read the distance from the tool center point to its starting position as the wrist turns. |
+| [PUMA 560 · circle tracing](https://joy-423.github.io/robot-ik-lab/studio.html?example=puma-6dof) | 6 s | Trace a full circle with a radius of 45 mm in a vertical plane. |
+| [Delta · two-station sorting](https://joy-423.github.io/robot-ik-lab/studio.html?example=delta-pick) | 5 s | Follow the three pairs of rods as the moving platform stays level. |
+| [Stewart · platform leveling](https://joy-423.github.io/robot-ik-lab/studio.html?example=stewart-sim) | 8 s | Compare the six actuator lengths during tilt, yaw and leveling. |
+| [Parallel linkage · loop closure](https://joy-423.github.io/robot-ik-lab/studio.html?example=parallel) | 7 s | One leg moves out of sync. The dashed platform becomes solid again when closure is restored. |
+| [Three-axis arm · travel check](https://joy-423.github.io/robot-ik-lab/studio.html?example=practice) | 8 s | Seek to 3 s to see J3 at its upper limit of 60 mm. |
+| [Five-axis station · load replay](https://joy-423.github.io/robot-ik-lab/studio.html?example=assembly) | 8 s | Compare J2 holding torque and J4 thrust with a 1.5 kg payload. |
+
+Serial arms play joint recordings. Delta and Stewart solve for a target position or pose. The closure lesson drives the individual branches. Pickup, suction and part transfer use scripted motion. The demos do not simulate collision, friction or contact forces, or send commands to hardware.
+
+Opening a demo from inside the workbench keeps your current scene in place and plays the demo in a new tab. Save a serial demo as a scene to reopen it at the same point in the motion, including its visual effects.
+
 ### Draw the RoboLab hexagon with AXIAL
 
-[Play the demo](https://joy-423.github.io/robot-ik-lab/studio.html?example=axial) or click **AXIAL 六轴臂 · 画六边形** on the home page or in the 3D workbench. The same entry is available under **经典构型库** (presets). The model and motion data are bundled, so opening `studio.html` offline also works.
+[Play the demo](https://joy-423.github.io/robot-ik-lab/studio.html?example=axial) or click **AXIAL 绘标** in the workbench. Selecting the AXIAL six-axis arm from the preset list also starts playback.
 
 The arm from the film appears at 40% scale. J1 rotates around the vertical Z axis with the shoulder 168 mm directly above the base. The laser tip traces a regular hexagon with **98 mm** sides in a vertical plane. The workbench computes the tip positions from 61 joint samples. The two-second simulated recording plays at **0.5×** by default, completing the drawing in about four seconds.
 
@@ -21,9 +42,9 @@ The arm from the film appears at 40% scale. J1 rotates around the vertical Z axi
 
 ### Five-axis workcell
 
-Open the [five-axis workcell](https://joy-423.github.io/robot-ik-lab/studio.html?example=workcell) and select **播放记录** (play recording) below the viewport. Watch the base turn. J1 rotates about the vertical Z axis and the first link rises 100 mm along +Z. The shoulder stays directly above the base at all 65 samples. The workpiece and locating block have moved to match the new reach.
+[Play the five-axis load demo](https://joy-423.github.io/robot-ik-lab/studio.html?example=assembly) or [open the workcell paused at the start](https://joy-423.github.io/robot-ik-lab/studio.html?example=workcell). J1 rotates about the vertical Z axis and the first link rises 100 mm along +Z. The shoulder stays directly above the base at all 65 samples.
 
-During the eight-second replay, compare the holding torque of J2 and thrust of J4 on the right. Pause, change the links from aluminum to carbon steel, then choose **应用参数** (apply). Compare the self-weight and tool-load columns. The demo simulates motion and static loads without hardware or grasp contact.
+During the eight-second replay, compare the J2 holding torque and J4 thrust. Select **显示管材** (show tubes) to inspect the uniform tubes used in the calculation, then **显示外壳** (show housings) to return to the assembly. Pause, change the links from aluminum to carbon steel and choose **应用参数** (apply). Compare the self-weight and tool-load columns.
 
 ![Five-axis workcell with a scene tree, static loads and simulated playback](assets/studio-engineering.png)
 
@@ -86,11 +107,11 @@ These estimates describe static equilibrium at each pose. The model omits motors
 
 ## 3D Mechanism Workbench (`studio.html`)
 
-The 3D viewport uses Three.js and WebGL to render brushed metal, carbon fiber, and powder-coated surfaces with environment reflections and soft shadows. The upper-right controls include a **ViewCube**, perspective and orthographic projections, and **PNG export**. If WebGL is unavailable, the workbench attempts to display a basic Canvas view.
+The viewport uses Three.js and WebGL for metal, carbon fiber and enamel finishes with reflections and soft shadows. The models share the AXIAL material palette and mesh format. The workbench assembles 32 modular Blender components around joint axes, link lengths and branch endpoints. AXIAL retains its original film geometry. **可达空间** toggles the workspace cloud, which starts hidden. The Canvas fallback uses simplified geometry and retains pose and trajectory readouts.
 
 ### Preset gallery & serial arm
 
-Configure up to eight active joints (`R` revolute and `P` prismatic), choose among **7 classic robot presets** (*Default 4-DOF Hybrid*, *AXIAL 6R*, *SCARA 4-DOF*, *UR-style 6-DOF*, *PUMA 560 Spherical-Wrist*, *Delta Parallel*, and *Stewart 6-DOF Platform*), and switch among **Parallel Gripper**, **Vacuum Suction**, and **Laser Probe** end-effectors.
+**经典构型库** includes the telescopic arm, AXIAL, SCARA, UR-style arm, PUMA 560, Delta, Stewart, the loop closure exercise and the three-axis arm. The five-axis workcell opens as a complete scene. Serial arms can have up to eight active revolute (`R`) or prismatic (`P`) joints. Choose a parallel gripper, suction cup or laser probe.
 
 - **3D Translation Gizmo & Real-Time IK**: Toggle **3D Drag (`G`)** to pull the end-effector axes in real time using **DLS (Damped Least Squares)**, **CCD (Cyclic Coordinate Descent)**, or **Box-Constrained QP**, with live solver iteration, residual, and timing telemetry. On the UR-style arm, toggle **Auto Demo (`D`)** and **Trail (`T`)** for 3D figure-8 trajectory tracking.
 - **Manipulability Ellipsoid & Matrix Highlighting**: Toggle **Manipulability (`E`)** to render the 3D Yoshikawa manipulability ellipsoid, condition number $\kappa$, and isotropy readout. Hover any column of the $4\times 4$ homogeneous transform matrix to highlight the corresponding end-effector basis axis or position vector in 3D.
@@ -110,14 +131,16 @@ Adjust X, Y, Z, roll, pitch, and yaw to compute the six actuator lengths (`210�
 
 ![Stewart 6-DOF platform with telescoping actuators, per-leg tilt readouts, and pose matrix](assets/studio-stewart.png)
 
+[View the dashed platform and residuals when the three legs are out of sync](assets/studio-parallel.png)
+
 All four modes export **JSON pose reports** and **CSV workspace samples** (respecting asymmetric joint bounds). Click **Record Position (记录当前位置)** and adjust the mechanism to compare per-axis deltas and straight-line displacement.
 
 ### Particle & cutaway interaction
 
-Turn on **Particle Cutaway (`P`)** to inspect any mechanism as a spatial point cloud:
-- **Part Isolation & Exploded View**: Click a part or choose from **Highlight Part (高亮部件)**, then click **Isolate Part (仅看此件)** to hide other parts (hidden parts cannot be clicked accidentally); **Restore Full Machine (恢复整机)** preserves your selection, camera, explosion, and section state. Use **Explode / Reassemble** to inspect assembly structure.
-- **Three Dual-Theme Visual Styles**: **Surface Particles (表面粒子)** with normal shading, **Engineering Blueprint (工程蓝图)** with clipped CAD wireframes, and **Nebula Particles (星云粒子)** — all tuned for high contrast in both Dark and Publication Light themes.
-- **Three-Axis Sectioning & Reciprocating Scan**: Slice along X, Y, or Z with **Auto Scan / Pause Scan**, manual slider takeover, **Reverse Kept Side**, live millimeter readouts, and translucent section caps. Click **Six-Leg Section Demo (六支链剖切示例)** to load a tilted Stewart pose (`X = 20 mm, Y = −15 mm, Z = 250 mm`, roll `15°`, pitch `−12°`, yaw `18°`) and sweep a Z section across the `168 mm` outer barrels and inner piston rods. View operations never alter pose math or JSON/CSV exports. Explode, isolation, and sectioning interactions draw inspiration from [MechLab](https://github.com/zxy041013/mech-particle-lab).
+Open **粒子剖切** (particle cutaway, `P`). WebGL samples about 24,000 points from the robot meshes. Sections intersect the triangles directly to preserve bores and gaps between rods. Canvas uses simplified geometry.
+- **Isolate or explode parts** by clicking a part or choosing **高亮部件**. Use **仅看此件** to isolate it, **恢复整机** to restore the assembly, or **拆解 / 聚合** to separate and reassemble the components.
+- **Surface, blueprint and nebula styles** work in both dark and light themes.
+- **Sectioning** supports manual control and automatic scanning along X, Y or Z. Reverse the retained side or open **六支链剖切示例** to inspect the Stewart cylinders and pistons. View operations preserve pose calculations and JSON/CSV exports. The interaction design draws inspiration from [MechLab](https://github.com/zxy041013/mech-particle-lab).
 
 ### Mechanism references
 
@@ -150,4 +173,8 @@ The planar 2-DOF arm uses a closed-form law-of-cosines solver (including folded 
 node --test
 ```
 
-The 105 automated tests cover AXIAL mesh and tool-tip alignment, hexagon closure, skipped frames and seeking, link directions, shoulder height, kinematics and trajectories, particles, joint limits, precision across pages, Chinese modeling commands, STL and URDF, the three-axis exercise files, scene round trips, CSV interpolation and malformed input, and static equilibrium for mixed revolute and prismatic joints.
+The 123 automated tests cover joint axes and housings, tool contact points, linkage lengths, mesh sections, demo paths, joint limits, inverse kinematics, scene round trips, URDF, STL and static load estimates.
+
+## Maintaining the 3D models
+
+The site runs from the bundled static files. To regenerate the modular components, run `blender -b --factory-startup -t 3 -P tools/build-studio-parts.py` from the repository root with Blender 5.3. The workbench assembles `assets/studio-parts.js` in `studio-hardware.js`. Point sampling and sectioning live in `studio-surface.js`. Motion definitions and teaching cues live in `studio-demos.js`.

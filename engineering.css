@@ -61,16 +61,23 @@
 }
 #replay-toggle { color: var(--text-accent-strong); background: var(--bg-control-active); border-color: var(--status-ok-border); }
 #replay-clock { font-family: var(--font-mono); }
+#replay-hud #replay-seek { width: clamp(80px, 13vw, 215px); min-width: 48px; cursor: ew-resize; margin: 0; }
 #replay-meter { position: absolute; inset: auto 0 0; height: 2px; background: var(--text-accent); transform-origin: left; }
 @media(max-width: 420px) { #replay-source { display: none; } }
-.axial-stage { container-type: inline-size; }
+.canvas-stage { container-type: inline-size; display: flex; flex-direction: column; }
 .axial-stage #replay-source { display: inline; }
 @container (max-width: 475px) {
+  #replay-hud { position: relative; inset: auto; transform: none; order: 1; padding: 5px 10px; gap: 6px; border: 0; border-radius: 0; max-width: 100%; }
+  #replay-hud #replay-seek { flex: 1; width: 48px; }
   .axial-stage .hud-engine { display: none; }
   .axial-stage .telemetry-hud { white-space: nowrap; flex-wrap: nowrap; }
-  .axial-stage #replay-hud { padding: 4px 8px 4px 4px; gap: 6px; }
 }
-@container (max-width: 335px) {
+@media (max-width: 720px) {
+  .canvas-stage canvas { flex-shrink: 0; }
+  #browse-demos { display: inline-flex; align-items: center; background: var(--bg-control-active); color: var(--text-accent-strong); }
+}
+@container (max-width: 361px) {
+  #replay-hud #replay-source { display: none; }
   .axial-stage .hud-metric { display: none; }
 }
 #replay-hud:not([hidden]) ~ .ellipsoid-hud { bottom: 66px; }

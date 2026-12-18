@@ -519,6 +519,28 @@ const StudioModels = (() => {
       group.add(part);
       return part;
     }
+    // Sweep the machined Y-Z section along X. The slot lips are real edges,
+    // so an oblique view looks into the deck instead of seeing painted stripes.
+    function tSlotDeck(top, slots, dark) {
+      const half = d/2, neck = Math.min(2.1,d/36,top*.15);
+      const profile = new THREE.Shape();
+      profile.moveTo(-half,-top);
+      profile.lineTo(-half,-neck);
+      profile.lineTo(-half+neck,0);
+      for (let s=1; s<slots; s++) {
+        const y = d*(s/slots-.5);
+        for (const [u,v] of [[-1.5,0],[-1,.07],[-1,.34],[-2.3,.34],[-2.3,.73],
+          [2.3,.73],[2.3,.34],[1,.34],[1,.07],[1.5,0]]) profile.lineTo(y+neck*u,-top*v);
+        addMesh(new THREE.BoxGeometry(w,4.5*neck,top*.04),dark,0,y,h-.73*top);
+      }
+      profile.lineTo(half-neck,0);
+      profile.lineTo(half,-neck);
+      profile.lineTo(half,-top);
+      profile.closePath();
+      const deck = new THREE.ExtrudeGeometry(profile,{depth:w,bevelEnabled:false});
+      deck.rotateX(Math.PI/2).rotateZ(Math.PI/2);
+      addMesh(deck,surface,-w/2,0,h);
+    }
     if (item.kind === 'table') {
       surface.roughness = 0.68;
       surface.envMapIntensity = 0.32;
@@ -526,31 +548,42 @@ const StudioModels = (() => {
       const pad = Math.min(32, w / 7, d / 7);
       const top = Math.min(20, h / 4);
       const frame = Math.min(24, w / 8, d / 8, h / 5);
-      addMesh(new THREE.BoxGeometry(w, d, top), surface, 0, 0, h - top / 2);
       const slots = Math.max(3, Math.min(19, 2 * Math.floor(d / 94) + 1));
-      for (let s = 1; s < slots; s++) {
-        addMesh(new THREE.BoxGeometry(w * 0.99, Math.min(3.4, d / 24), 0.8), dark, 0, d * (s / slots - 0.5), h);
-      }
+      tSlotDeck(top,slots,dark);
       for (const side of [-1, 1]) {
         const x = side * (w / 2 - pad), y = side * (d / 2 - pad);
         addMesh(new THREE.BoxGeometry(w - 2 * pad, frame, frame), dark, 0, y, h - top - frame / 2);
         addMesh(new THREE.BoxGeometry(frame, d - 2 * pad, frame), dark, x, 0, h - top - frame / 2);
         for (const sign of [-1, 1]) {
-          addMesh(new THREE.BoxGeometry(frame, frame, h - top), surface, x, y * sign, (h - top) / 2);
-          addMesh(new THREE.BoxGeometry(frame * 1.25, frame * 1.25, frame / 3), dark, x, y * sign, frame / 6);
+          const length = h - top - frame/2;
+          addMesh(new THREE.BoxGeometry(frame, frame, length), surface, x, y*sign, h-top-length/2);
+          addMesh(new THREE.BoxGeometry(frame*.18, frame*1.01, length), dark, x, y*sign, h-top-length/2);
+          addMesh(new THREE.BoxGeometry(frame*1.01, frame*.18, length), dark, x, y*sign, h-top-length/2);
+          addMesh(new THREE.CylinderGeometry(frame*.79,frame*.82,frame*.22,24), dark, x, y*sign, frame*.11).rotation.x = Math.PI/2;
+          addMesh(new THREE.CylinderGeometry(frame*.32,frame*.32,frame*.31,12), surface, x,y*sign,frame*.37).rotation.x = Math.PI/2;
           const bolt = addMesh(new THREE.CylinderGeometry(frame / 5, frame / 5, 1, 6), dark, x, y * sign, h);
           bolt.rotation.x = Math.PI / 2;
         }
       }
-    } else if (item.kind === 'cylinder') {
-      addMesh(new THREE.CylinderGeometry(w / 2, w / 2, h, 64), surface, 0, 0, h / 2).rotation.x = Math.PI / 2;
     } else if (item.kind === 'stl') {
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute('position', new THREE.Float32BufferAttribute(item.vertices, 3));
       geometry.computeVertexNormals();
       addMesh(geometry, surface, 0, 0, 0).scale.setScalar(item.scale);
     } else {
-      addMesh(new THREE.BoxGeometry(w, d, h), surface, 0, 0, h / 2);
+      const bevel = Math.min(1.6,w/8,d/8,h/8);
+      const a = w/2 - bevel, b = d/2 - bevel;
+      const face = new THREE.Shape();
+      if (item.kind === 'cylinder') face.absarc(0,0,a,0,2*Math.PI,false);
+      else {
+        face.moveTo(-a,-b);
+        face.lineTo(a,-b);
+        face.lineTo(a,b);
+        face.lineTo(-a,b);
+        face.closePath();
+      }
+      addMesh(new THREE.ExtrudeGeometry(face,{ depth:h-2*bevel, bevelSegments:2, curveSegments:32,
+        bevelSize:bevel, bevelThickness:bevel }), surface, 0,0,bevel);
     }
     if (selected) {
       const extents = new THREE.BoxGeometry(w + 2, d + 2, h + 2);
@@ -1074,6 +1107,9 @@ const StudioModels = (() => {
   return {
     createSoftboxEnv,
     createMaterials,
+    makeAxisTriad,
+    makeDropLine,
+    showLoads,
     buildWorkpiece,
     buildSerialAndParallel,
     buildDelta,
