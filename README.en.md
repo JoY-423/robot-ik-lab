@@ -8,7 +8,9 @@ Configure serial and parallel robots in your browser, inspect forward and invers
 
 ## Classroom demo
 
-Open the [five-axis workcell](https://joy-423.github.io/robot-ik-lab/studio.html?example=workcell) and select **播放记录** (play recording) below the viewport. The eight-second simulation contains 65 samples. Observe the holding torque of J2 and the thrust of J4 on the right. Pause, change the link material from aluminum to carbon steel, then choose **应用参数** (apply). Compare the self-weight and tool-load columns. The demo runs without a hardware connection.
+Open the [five-axis workcell](https://joy-423.github.io/robot-ik-lab/studio.html?example=workcell) and select **播放记录** (play recording) below the viewport. Watch the base turn. J1 rotates about the vertical Z axis and the first link rises 100 mm along +Z. The shoulder stays directly above the base at all 65 samples. The workpiece and locating block have moved to match the new reach.
+
+During the eight-second replay, compare the holding torque of J2 and thrust of J4 on the right. Pause, change the links from aluminum to carbon steel, then choose **应用参数** (apply). Compare the self-weight and tool-load columns. The demo simulates motion and static loads without hardware or grasp contact.
 
 ![Five-axis workcell with a scene tree, static loads and simulated playback](assets/studio-engineering.png)
 
@@ -39,7 +41,7 @@ Choose **串联机械臂 → 对话建模** (serial arm → modeling chat). Ente
 
 ### Import and save
 
-**3D frames and link directions**　World +Z points up. On the default four-axis arm J1 rotates about Z and the first link rises 104 mm along local +Z. In the three-axis exercise, the shoulder stays at (0, 0, 100) mm in the base frame as J1 turns. You can set the joint axis and link direction separately. Planar XY, SCARA and the five-axis assembly cell keep their geometry. Older scenes without `linkAxis` still use local +X.
+**3D frames and link directions**　World +Z points up. On the default four-axis arm the first link rises 104 mm along local +Z. In the three-axis exercise and five-axis workcell, the shoulder stays at (0, 0, 100) mm in the base frame as J1 turns. You can set the joint axis and link direction separately. Planar XY and SCARA keep their geometry. Older scenes without `linkAxis` still use local +X.
 
 **Three-axis exercise**　In the regular workbench, choose **场景树 → 下载三轴工位练习文件** to download the files. Offline, select them from the extracted `examples` folder. Import the [three-axis robot](examples/workcell.urdf), click **＋工作台** to add a table, then import the [flanged bushing](examples/flanged-bushing.stl). Under **孪生回放**, load the [simulated joint recording](examples/workcell.csv). At 3 seconds J3 should reach its 60 mm limit along local Z. The tool position should be about (185.61, 49.73, 255.81) mm. Save and reopen the scene to check the joints and workpiece position.
 
@@ -81,7 +83,7 @@ Configure up to eight active joints (`R` revolute and `P` prismatic), choose amo
 - **Manipulability Ellipsoid & Matrix Highlighting**: Toggle **Manipulability (`E`)** to render the 3D Yoshikawa manipulability ellipsoid, condition number $\kappa$, and isotropy readout. Hover any column of the $4\times 4$ homogeneous transform matrix to highlight the corresponding end-effector basis axis or position vector in 3D.
 - **URDF Import / Export & Cross-Workbench Handoff**: Import and export serial URDF chains with asymmetric limits, positive axis-aligned offsets and the terminal link length. Click **Solve in IK Lab →** to send rotary chains and joint limits directly to `index.html`.
 
-![Serial arm PBR rendering, gripper end-effector, reachable workspace cloud, and pose comparison panel](assets/studio-serial.png)
+![Default four-axis serial arm with an upright base link, joint settings and tool pose](assets/studio-serial.png)
 
 ### Delta parallel robot
 

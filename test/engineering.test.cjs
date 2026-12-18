@@ -246,6 +246,9 @@ test('the teacher example has a bounded five-axis trace with a working lift and 
   const doc = E.exampleScene();
   const track = E.parseCSV(doc.csv, doc.joints);
   assert.equal(doc.joints.length, 5);
+  assert.equal(doc.joints[0].axis, 'Z');
+  assert.equal(doc.joints[0].linkAxis, 'Z');
+  assert.equal(track.rows.length, 65);
   assert.equal(doc.objects.length, 3);
   assert.equal(doc.joints[3].type, 'P');
   assert.equal(track.duration, 8);
@@ -253,6 +256,9 @@ test('the teacher example has a bounded five-axis trace with a working lift and 
   assert.deepEqual(E.sample(track, 8), E.sample(track, 0));
   for (const { q } of track.rows) {
     const js = doc.joints.map((j, i) => ({ ...j, value: q[i] }));
+    const { segments } = R.forward(js);
+    assert.deepEqual(segments[0].axis, [0,0,1]);
+    assert.deepEqual(segments[1].origin, [0,0,100]);
     const report = stats(js, doc.load);
     assert.ok(report.tip[2] > 45);
     assert.ok(report.efforts.every(e => Number.isFinite(e.holding)));
@@ -261,6 +267,9 @@ test('the teacher example has a bounded five-axis trace with a working lift and 
   doc.replay.time = 3.4;
   doc.replay.rate = 2;
   const copy = E.validateScene(JSON.parse(JSON.stringify(doc)));
+  assert.deepEqual(R.forward(copy.joints).segments[1].origin, [0,0,100]);
+  const exported = URDF.parse(URDF.serialize(copy.joints));
+  assert.deepEqual(R.forward(exported.joints).segments[1].origin, [0,0,100]);
   assert.deepEqual(copy.replay, { simulated: true, time: 3.4, rate: 2, channel: 3 });
   doc.replay.channel = 7;
   assert.throws(() => E.validateScene(doc), /曲线轴号/);

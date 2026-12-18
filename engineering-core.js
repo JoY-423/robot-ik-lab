@@ -256,7 +256,7 @@ const Engineering = (() => {
   function exampleScene() {
     // The trace is synthetic and uses the same model and limits as the interactive controls.
     const joints = [
-      { type: 'R', axis: 'Z', length: 50, value: 15, min: -120, max: 145 },
+      { type: 'R', axis: 'Z', linkAxis: 'Z', length: 100, value: 15, min: -120, max: 145 },
       { type: 'R', axis: 'Y', length: 195, value: -77, min: -105, max: 45 },
       { type: 'R', axis: 'Y', length: 118, value: 98, min: -15, max: 130 },
       { type: 'P', axis: 'Z', length: 56, value: 20, min: -20, max: 58 },
@@ -264,8 +264,8 @@ const Engineering = (() => {
     ];
     const objects = [
       { ...objectFor('table'), name: '钢制装配台', pos: [25,0,-180-pedestalHeight], size: [710,480,180] },
-      { ...objectFor('cylinder'), name: '圆柱工件', pos: [290,78,-pedestalHeight], size: [56,56,80] },
-      { ...objectFor('box'), name: '定位块', pos: [215,-128,-pedestalHeight], size: [85,68,48], material: 'aluminum', yaw: -20 }
+      { ...objectFor('cylinder'), name: '圆柱工件', pos: [242,65,-pedestalHeight], size: [56,56,80] },
+      { ...objectFor('box'), name: '定位块', pos: [170,-107,-pedestalHeight], size: [85,68,48], material: 'aluminum', yaw: -20 }
     ];
     const lines = ['time_s,J1_deg,J2_deg,J3_deg,J4_mm,J5_deg'];
     for (let n = 0; n <= 64; n++) {
