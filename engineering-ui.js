@@ -6,6 +6,7 @@ function createEngineeringUI({ getJoints, replaceArm, setPose, render, stopDemo,
   let objects = [], picked = -1, load = E.defaultLoad(), latestStats;
   let undo, armKey, serial, forceArrows = true;
   let track, csv, frame, time = 0, previousTime, simulated = false;
+  let stroke, strokeFrom = 0;
 
   // Local file URLs can open XML in this tab instead of honoring "download".
   if (location.protocol === 'file:') {
@@ -65,7 +66,7 @@ function createEngineeringUI({ getJoints, replaceArm, setPose, render, stopDemo,
     objects = scene.objects;
     picked = selection;
     syncLoadFields();
-    replaceArm(scene.joints, scene.effector, message);
+    replaceArm(scene.joints, scene.effector, message, scene.replay?.simulated ? scene.csv : undefined);
     refreshTree();
     if (scene.csv) attachTrack(scene.csv, scene.replay.simulated ? '场景内模拟记录' : '场景内记录', scene.replay);
   }
@@ -304,6 +305,12 @@ function createEngineeringUI({ getJoints, replaceArm, setPose, render, stopDemo,
     if (!track) return;
     const sample = E.sample(track, time);
     const changed = getJoints().some((joint, i) => Math.abs(joint.value - sample[i]) > 1e-7);
+    if (stroke) {
+      const side = Math.min(6, 1 + Math.floor(6 * time / track.duration));
+      const done = strokeFrom === 0 ? '六边形已闭合' : '回放结束';
+      $('replay-source').textContent = changed ? '已手动调整' :
+        time === track.duration ? done : `第 ${side} / 6 边`;
+    }
     $('track-state').textContent = frame != null ? '回放中' : changed ? '已手动调整' :
       time === track.duration ? '已结束' : '已暂停';
     $('replay-toggle').textContent = frame != null ? '暂停回放' : time >= track.duration ? '重新播放' : '播放记录';
@@ -336,6 +343,8 @@ function createEngineeringUI({ getJoints, replaceArm, setPose, render, stopDemo,
 
   function removeTrack() {
     pause();
+    if (stroke) clearTrail();
+    stroke = undefined;
     csv = track = undefined;
     time = 0;
     $('track-player').hidden = true;
@@ -345,6 +354,7 @@ function createEngineeringUI({ getJoints, replaceArm, setPose, render, stopDemo,
 
   function seek(t) {
     time = Math.max(0, Math.min(track.duration, t));
+    if (time === 0) strokeFrom = 0;
     setPose(E.sample(track, time));
     updateReadout();
   }
@@ -358,6 +368,9 @@ function createEngineeringUI({ getJoints, replaceArm, setPose, render, stopDemo,
     csv = text;
     track = next;
     simulated = saved ? saved.simulated : example;
+    strokeFrom = 0;
+    stroke = simulated && StudioPresets.isAxial(joints) && csv === StudioPresets.get('axial').csv
+      ? E.recordedPath(track, joints) : undefined;
     $('replay-source').textContent = simulated ? '模拟数据' : '离线记录';
     $('replay-hud').hidden = !serial;
     $('replay-toggle').textContent = '播放记录';
@@ -370,6 +383,7 @@ function createEngineeringUI({ getJoints, replaceArm, setPose, render, stopDemo,
     feedback('track-message', `${title} · ${track.rows.length} 帧 · 全部在限位内`);
     graph();
     if (!saved) seek(0);
+    else if (stroke) render(true);
   }
 
   function tick(now) {
@@ -409,12 +423,14 @@ function createEngineeringUI({ getJoints, replaceArm, setPose, render, stopDemo,
     } else if (event.target.id === 'track-remove') {
       removeTrack();
       invalidateUndo();
+      render(false);
     }
   });
   $('track-progress').addEventListener('input', event => {
     interrupt();
     stopDemo();
     clearTrail();
+    strokeFrom = 0;
     seek(Number(event.target.value));
   });
   $('track-channel').addEventListener('change', graph);
@@ -434,7 +450,7 @@ function createEngineeringUI({ getJoints, replaceArm, setPose, render, stopDemo,
     }
     if (!serial) return;
     const joints = getJoints();
-    const key = JSON.stringify(joints.map(j => [j.type, j.axis, j.length, ...RobotStudio.jointBounds(j)]));
+    const key = JSON.stringify(joints.map(j => [j.type, j.axis, j.linkAxis ?? 'X', j.length, ...RobotStudio.jointBounds(j)]));
     if (key !== armKey) {
       if (track) {
         removeTrack();
@@ -445,6 +461,12 @@ function createEngineeringUI({ getJoints, replaceArm, setPose, render, stopDemo,
       refreshTree();
     }
     if (track && frame == null) updateReplayState();
+    if (!particleMode && stroke) {
+      const q = E.sample(track, time);
+      if (joints.every((joint, i) => Math.abs(joint.value - q[i]) <= 1e-7)) {
+        result.axialStroke = stroke(time, report.positionMm, strokeFrom);
+      }
+    }
     latestStats = E.statics(result.chains[0].segments, load);
     report.staticEstimate = latestStats;
     const showLoad = !$('load-panel').hidden;
@@ -455,7 +477,7 @@ function createEngineeringUI({ getJoints, replaceArm, setPose, render, stopDemo,
     $('scene-note').hidden = !note;
     $('scene-note').textContent = note;
     if (!particleMode) {
-      const tube = showLoad || load.material !== 'aluminum' || load.diameter !== 24 || load.wall !== 2;
+      const tube = showLoad || (!result.axialStroke && (load.material !== 'aluminum' || load.diameter !== 24 || load.wall !== 2));
       result.engineering = { objects, picked: $('scene-panel').hidden ? -1 : picked, pick,
         tube: tube ? load : null, arrows: showLoad && forceArrows ? latestStats : null };
     }
@@ -471,6 +493,16 @@ function createEngineeringUI({ getJoints, replaceArm, setPose, render, stopDemo,
     restore(E.exampleScene(), -1, '五轴装配工位 · 播放模拟记录，观察姿态、力矩和 J4 推力的变化。');
     feedback('scene-message', '可选中物体编辑尺寸，或切换到对话建模调整参数。');
   }
+  function axial(preset) {
+    setPanel('design-tabs', 'arm-editor');
+    setPanel('analysis-tabs', 'track-panel');
+    attachTrack(preset.csv, 'AXIAL 六边形 · 模拟记录', { time: 0, channel: 0, rate: 0.5, simulated: true });
+    $('track-play').click();
+  }
+
   syncLoadFields();
-  return { sync, interrupt, urdfStatus, demo };
+  return { sync, interrupt, urdfStatus, demo, axial,
+    get axialActive() { return serial && Boolean(stroke); },
+    clearStroke() { strokeFrom = time; updateReplayState(); }
+  };
 }

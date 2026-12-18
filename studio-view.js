@@ -90,7 +90,7 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
   const modelGroup = new THREE.Group();
   const workcell = new THREE.Group();
   threeScene.add(workcell);
-  let lastObjects, lastPicked;
+  let lastObjects, lastPicked, axialRig, axialStroke;
   const particleGroup = new THREE.Group();
   const ellipsoidGroup = new THREE.Group();
   const gizmoGroup = new THREE.Group();
@@ -166,6 +166,7 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
     while (group.children.length) {
       const child = group.children.pop();
       child.traverse?.(node => {
+        if (node.isInstancedMesh) node.dispose();
         if (node.geometry) node.geometry.dispose();
         if (node.material && node.material !== shadowMat && !Object.values(mats).includes(node.material) && !mats.accents.includes(node.material)) {
           if (Array.isArray(node.material)) node.material.forEach(m => m.dispose());
@@ -202,7 +203,8 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
     const mat = new THREE.LineBasicMaterial({
       vertexColors: true,
       transparent: true,
-      opacity: table ? (light ? 0.7 : 0.31) : particleParts ? (isBlue ? 0.72 : 0.35) : (light ? 0.85 : 0.7)
+      opacity: table ? (light ? 0.7 : 0.31) : particleParts ? (isBlue ? 0.72 : 0.35)
+        : sceneData?.axial ? .32 : (light ? 0.85 : 0.7)
     });
     const grid = new THREE.LineSegments(g, mat);
     if (table) grid.position.z = table.pos[2] - 0.2;
@@ -277,6 +279,17 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
       lastObjects = objects;
       lastPicked = picked;
     }
+    if (sceneData?.axial && !particleParts && currentEffector === 'laser'
+        && !sceneData.engineering?.tube && typeof AxialMeshes !== 'undefined') {
+      if (!axialRig) {
+        clearGroup(modelGroup);
+        axialRig = StudioAxial.build(sceneData.axial);
+        modelGroup.add(axialRig.root);
+      }
+      axialRig.pose(sceneData.axial, inspected);
+      return;
+    }
+    axialRig = undefined;
     clearGroup(modelGroup);
     if (!sceneData || particleParts) return;
     const opts = { theme: currentTheme, effector: currentEffector };
@@ -294,7 +307,7 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
     clearGroup(particleGroup);
     const hasParticles = Boolean(particleParts);
     const table = sceneData?.engineering?.objects.some(item => item.visible && item.kind === 'table');
-    stageDisc.visible = !hasParticles && !table;
+    stageDisc.visible = !hasParticles && !table && !sceneData?.axial;
     groundPlane.visible = !hasParticles && !table;
     if (!particleParts) return;
     const light = currentTheme === 'light';
@@ -561,7 +574,10 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
     const width = rect.width || canvas.clientWidth || 640;
     const height = rect.height || canvas.clientHeight || 460;
     if (width === 0 || height === 0) return;
-    renderer.setSize(width, height, false);
+    const ratio = renderer.getPixelRatio();
+    if (canvas.width !== Math.floor(width * ratio) || canvas.height !== Math.floor(height * ratio)) {
+      renderer.setSize(width, height, false);
+    }
     updateCameraMatrices(width, height);
     renderer.render(threeScene, activeCamera());
   }
@@ -595,6 +611,17 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
 
   function fit(animate = false) {
     if (!sceneData) return;
+    if (sceneData.axialStroke && !workspaceData && !sceneData.engineering?.objects.some(o => o.visible)) {
+      cancelAnimationFrame(cameraAnimFrame);
+      Object.assign(targetCamera, StudioAxial.framing());
+      if (animate) animateCameraToTarget();
+      else {
+        Object.assign(cameraState, targetCamera, { center: targetCamera.center.slice() });
+        rebuildGrid();
+        renderFrame();
+      }
+      return;
+    }
     let points = [];
     if (particleParts?.length) {
       points = particleParts.flatMap(p => p.points);
@@ -665,6 +692,7 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
       particleIsolated = false;
     }
     rebuildModels();
+    if (sceneData.axialStroke || axialStroke) rebuildTrail();
     if (workspaceChanged) rebuildWorkspace();
     rebuildParticles();
     if (shouldFit) fit(false);
@@ -813,6 +841,16 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
   }
 
   function rebuildTrail() {
+    if (trailEnabled && sceneData?.axialStroke && !particleParts) {
+      if (!axialStroke) {
+        clearGroup(trailGroup);
+        axialStroke = StudioAxial.buildStroke(softSprite, MAX_TRAIL_POINTS);
+        trailGroup.add(axialStroke.root);
+      }
+      axialStroke.draw(sceneData.axialStroke);
+      return;
+    }
+    axialStroke = undefined;
     clearGroup(trailGroup);
     if (!trailEnabled || trailPoints.length < 2 || particleParts) return;
     const n = trailPoints.length;
@@ -844,8 +882,7 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
 
   function setTrailEnabled(enabled) {
     trailEnabled = Boolean(enabled);
-    if (!trailEnabled) clearGroup(trailGroup);
-    else rebuildTrail();
+    rebuildTrail();
     renderFrame();
   }
 
@@ -860,6 +897,8 @@ function createWebGLStudioView(canvas, onSelect, onParticleSelect) {
 
   function clearTrail() {
     trailPoints = [];
+    axialStroke = undefined;
+    if (sceneData) delete sceneData.axialStroke;
     clearGroup(trailGroup);
     renderFrame();
   }
@@ -1134,6 +1173,7 @@ function createCanvasStudioView(canvas, onSelect, onParticleSelect) {
   const rotaryHousingHalfLength = 16;
   const railAllowance = carriageHalfLength + 6;
   const camera = { yaw: 0.72, pitch: 0.5, zoom: 1, center: [0, 0, 100], radius: 230 };
+  let trailEnabled = false;
   let scene, workspace, drag, inspected = '', hitTargets = [];
   let particleParts = null, particleStyle = 'surface', particleCut = null, particleIsolated = false;
   let separation = 0, transition;
@@ -1328,7 +1368,7 @@ function createCanvasStudioView(canvas, onSelect, onParticleSelect) {
     }
     ctx.font='600 11px system-ui, sans-serif';
     const gridLabel=`XY 网格 · ${step} mm`;
-    label(gridLabel,[width-ctx.measureText(gridLabel).width-14,height-14]);
+    if (!scene.axialStroke || width >= 500) label(gridLabel,[width-ctx.measureText(gridLabel).width-14,height-14]);
 
     if (particleParts) {
       drawParticles();
@@ -1472,6 +1512,25 @@ function createCanvasStudioView(canvas, onSelect, onParticleSelect) {
     }
 
     const tool=position(scene.matrix),tip=project(tool);
+    if (scene.axialStroke) {
+      if (trailEnabled) {
+        ctx.save();
+        ctx.beginPath();
+        for (const point of scene.axialStroke) ctx.lineTo(...project(point));
+        ctx.lineJoin = ctx.lineCap = 'round';
+        ctx.shadowColor = ctx.strokeStyle = '#ff521d';
+        ctx.shadowBlur = 9;
+        ctx.lineWidth = 4;
+        ctx.stroke();
+        ctx.strokeStyle = '#fff4d6';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+        ctx.restore();
+      }
+      circle(tip, 4, '#fff4db', '#ff542a');
+      if (width >= 500) drawCompass();
+      return;
+    }
     const frameLength=Math.max(38,42/zoom);
     circle(tip,7,'#142836','#b7d0dc');
     const reference=platform&&(openLoop||!platform.fullOrientation);
@@ -1819,6 +1878,11 @@ function createCanvasStudioView(canvas, onSelect, onParticleSelect) {
 
   function fit() {
     if (!scene) return;
+    if (scene.axialStroke && !workspace && !scene.engineering?.objects.some(o => o.visible)) {
+      Object.assign(camera, StudioAxial.framing(), { radius: 275 });
+      draw();
+      return;
+    }
     if (particleParts?.length) {
       fitPoints(particleParts.flatMap(part => part.points));
       return;
@@ -1978,7 +2042,9 @@ function createCanvasStudioView(canvas, onSelect, onParticleSelect) {
   new ResizeObserver(draw).observe(canvas);
   return {
     update, orient, zoomBy, setExploded, selectParticle, setParticleDisplay,
-    setTheme() {}, setEffector() {}, setProjection() {}, setEllipsoid() {}, setGizmo() {}, setMatrixHighlight() {}, onCameraChange() {}, setTrailEnabled() {}, pushTrailPoint() {}, clearTrail() {}, setTargetMarker() {}, exportPNG: () => canvas.toDataURL('image/png'),
+    setTrailEnabled(enabled) { trailEnabled = enabled; draw(); },
+    clearTrail() { if (scene) { delete scene.axialStroke; draw(); } },
+    setTheme() {}, setEffector() {}, setProjection() {}, setEllipsoid() {}, setGizmo() {}, setMatrixHighlight() {}, onCameraChange() {}, pushTrailPoint() {}, setTargetMarker() {}, exportPNG: () => canvas.toDataURL('image/png'),
     engine: 'canvas2d'
   };
 }

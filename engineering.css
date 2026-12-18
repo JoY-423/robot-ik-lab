@@ -63,6 +63,16 @@
 #replay-clock { font-family: var(--font-mono); }
 #replay-meter { position: absolute; inset: auto 0 0; height: 2px; background: var(--text-accent); transform-origin: left; }
 @media(max-width: 420px) { #replay-source { display: none; } }
+.axial-stage { container-type: inline-size; }
+.axial-stage #replay-source { display: inline; }
+@container (max-width: 475px) {
+  .axial-stage .hud-engine { display: none; }
+  .axial-stage .telemetry-hud { white-space: nowrap; flex-wrap: nowrap; }
+  .axial-stage #replay-hud { padding: 4px 8px 4px 4px; gap: 6px; }
+}
+@container (max-width: 335px) {
+  .axial-stage .hud-metric { display: none; }
+}
 #replay-hud:not([hidden]) ~ .ellipsoid-hud { bottom: 66px; }
 #analysis-tabs { margin: 13px 0 5px; }
 .eng {

@@ -21,6 +21,7 @@
   <script src="studio-models.js" defer></script>
   <script src="urdf-core.js" defer></script>
   <script src="studio-presets.js" defer></script>
+  <script src="studio-axial.js" defer></script>
   <script src="engineering-core.js" defer></script>
   <script src="studio-command.js" defer></script>
   <script src="engineering-ui.js" defer></script>
@@ -65,6 +66,10 @@
             <select id="preset-select" aria-label="经典工业机器人构型预设"></select>
           </label>
           <p id="preset-note" class="hint preset-note"></p>
+          <button type="button" class="axial-launch" id="axial-demo" aria-controls="robot-view replay-hud">
+            <svg width="19" height="20" viewBox="0 0 20 22" fill="none" aria-hidden="true"><path d="M10 1.5 18 6v10l-8 4.5L2 16V6Z" stroke="currentColor" stroke-width="1.6"/><path d="m8 7 6 4-6 4Z" fill="currentColor"/></svg>
+            <span>AXIAL 六轴臂</span><span>画六边形</span>
+          </button>
         </div>
         <div class="topologies" role="group" aria-label="机构类型">
           <button type="button" data-topology="serial" aria-pressed="true">串联机械臂</button>

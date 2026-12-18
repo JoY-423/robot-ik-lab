@@ -225,6 +225,18 @@ const Engineering = (() => {
     return { rows, duration: rows[rows.length-1].t };
   }
 
+  // The short AXIAL recording needs every corner, even if a frame skips past it.
+  // Use the interpolated FK tip for the last point, never a chord to the next sample.
+  function recordedPath(track, joints) {
+    const tips = track.rows.map(({ t, q }) => {
+      const pose = joints.map((joint, i) => ({ ...joint, value: q[i] }));
+      return { t, xyz: R.forward(pose).segments.at(-1).end };
+    });
+    return (time, tip, from = 0) => [
+      ...tips.filter(p => p.t >= from && p.t < time).map(p => p.xyz), tip
+    ];
+  }
+
   function sample(track, t) {
     const { rows, duration } = track;
     if (t <= 0) return rows[0].q.slice();
@@ -298,6 +310,6 @@ const Engineering = (() => {
   }
 
   return { materials, shapes, pedestalHeight, defaultLoad, statics, validateArm, validateLoad, objectFor,
-    validateObjects, corners, readSTL, parseCSV, exampleCSV, sample, validateScene, exampleScene };
+    validateObjects, corners, readSTL, parseCSV, exampleCSV, sample, recordedPath, validateScene, exampleScene };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = Engineering;

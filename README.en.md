@@ -4,9 +4,22 @@
 
 Configure serial and parallel robots in your browser, inspect forward and inverse kinematics, manipulability, and joint-limited trajectories. The project pairs a **3D Mechanism Workbench (PBR Studio)** with an **Inverse Kinematics Lab**, supports **Deep Space Dark / Publication Light** themes, bundles all dependencies locally for offline use, and lets you hand off serial arm configurations between workbenches in one click.
 
-[Five-axis workcell demo](https://joy-423.github.io/robot-ik-lab/studio.html?example=workcell) · [Open the 3D Mechanism Workbench](https://joy-423.github.io/robot-ik-lab/studio.html) · [Open the Inverse Kinematics Lab](https://joy-423.github.io/robot-ik-lab/)
+[AXIAL six-axis hexagon demo](https://joy-423.github.io/robot-ik-lab/studio.html?example=axial) · [Five-axis workcell demo](https://joy-423.github.io/robot-ik-lab/studio.html?example=workcell) · [Open the 3D Mechanism Workbench](https://joy-423.github.io/robot-ik-lab/studio.html) · [Open the Inverse Kinematics Lab](https://joy-423.github.io/robot-ik-lab/)
 
-## Classroom demo
+## Classroom demos
+
+### Draw the RoboLab hexagon with AXIAL
+
+[Play the demo](https://joy-423.github.io/robot-ik-lab/studio.html?example=axial) or click **AXIAL 六轴臂 · 画六边形** on the home page or in the 3D workbench. The same entry is available under **经典构型库** (presets). The model and motion data are bundled, so opening `studio.html` offline also works.
+
+The arm from the film appears at 40% scale. J1 rotates around the vertical Z axis with the shoulder 168 mm directly above the base. The laser tip traces a regular hexagon with **98 mm** sides in a vertical plane. The workbench computes the tip positions from 61 joint samples. The two-second simulated recording plays at **0.5×** by default, completing the drawing in about four seconds.
+
+- Click **暂停回放** (pause) below the viewport, then scrub or change speed under **孪生回放** (replay). Press **D** to redraw from the start and **T** to toggle the trail.
+- WebGL shows the detailed housings and joints from the film. The fallback view shows a simplified arm and the same path.
+
+[![AXIAL after completing the RoboLab hexagon in the 3D workbench](assets/studio-axial.png)](https://joy-423.github.io/robot-ik-lab/studio.html?example=axial)
+
+### Five-axis workcell
 
 Open the [five-axis workcell](https://joy-423.github.io/robot-ik-lab/studio.html?example=workcell) and select **播放记录** (play recording) below the viewport. Watch the base turn. J1 rotates about the vertical Z axis and the first link rises 100 mm along +Z. The shoulder stays directly above the base at all 65 samples. The workpiece and locating block have moved to match the new reach.
 
@@ -77,9 +90,9 @@ The 3D viewport uses Three.js and WebGL to render brushed metal, carbon fiber, a
 
 ### Preset gallery & serial arm
 
-Configure up to eight active joints (`R` revolute and `P` prismatic), choose among **6 classic robot presets** (*Default 4-DOF Hybrid*, *SCARA 4-DOF*, *UR-style 6-DOF*, *PUMA 560 Spherical-Wrist*, *Delta Parallel*, and *Stewart 6-DOF Platform*), and switch among **Parallel Gripper**, **Vacuum Suction**, and **Laser Probe** end-effectors.
+Configure up to eight active joints (`R` revolute and `P` prismatic), choose among **7 classic robot presets** (*Default 4-DOF Hybrid*, *AXIAL 6R*, *SCARA 4-DOF*, *UR-style 6-DOF*, *PUMA 560 Spherical-Wrist*, *Delta Parallel*, and *Stewart 6-DOF Platform*), and switch among **Parallel Gripper**, **Vacuum Suction**, and **Laser Probe** end-effectors.
 
-- **3D Translation Gizmo & Real-Time IK**: Toggle **3D Drag (`G`)** to pull the end-effector axes in real time using **DLS (Damped Least Squares)**, **CCD (Cyclic Coordinate Descent)**, or **Box-Constrained QP**, with live solver iteration, residual, and timing telemetry. Toggle **Auto Demo (`D`)** and **Trail (`T`)** for 3D figure-8 trajectory tracking.
+- **3D Translation Gizmo & Real-Time IK**: Toggle **3D Drag (`G`)** to pull the end-effector axes in real time using **DLS (Damped Least Squares)**, **CCD (Cyclic Coordinate Descent)**, or **Box-Constrained QP**, with live solver iteration, residual, and timing telemetry. On the UR-style arm, toggle **Auto Demo (`D`)** and **Trail (`T`)** for 3D figure-8 trajectory tracking.
 - **Manipulability Ellipsoid & Matrix Highlighting**: Toggle **Manipulability (`E`)** to render the 3D Yoshikawa manipulability ellipsoid, condition number $\kappa$, and isotropy readout. Hover any column of the $4\times 4$ homogeneous transform matrix to highlight the corresponding end-effector basis axis or position vector in 3D.
 - **URDF Import / Export & Cross-Workbench Handoff**: Import and export serial URDF chains with asymmetric limits, positive axis-aligned offsets and the terminal link length. Click **Solve in IK Lab →** to send rotary chains and joint limits directly to `index.html`.
 
@@ -137,4 +150,4 @@ The planar 2-DOF arm uses a closed-form law-of-cosines solver (including folded 
 node --test
 ```
 
-The 100 automated tests cover link directions, shoulder height, kinematics and trajectories, particles, joint limits, precision across pages, Chinese modeling commands, STL and URDF, the three-axis exercise files, scene round trips, CSV interpolation and malformed input, and static equilibrium for mixed revolute and prismatic joints.
+The 105 automated tests cover AXIAL mesh and tool-tip alignment, hexagon closure, skipped frames and seeking, link directions, shoulder height, kinematics and trajectories, particles, joint limits, precision across pages, Chinese modeling commands, STL and URDF, the three-axis exercise files, scene round trips, CSV interpolation and malformed input, and static equilibrium for mixed revolute and prismatic joints.

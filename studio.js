@@ -336,6 +336,9 @@
 
   function renderView(result, fit, deferWorkspace = false) {
     engineering.sync(topology === 'serial', result, currentReport, particleMode);
+    if (topology === 'serial' && !particleMode && StudioPresets.isAxial(model.wrist)) {
+      result.axial = model.wrist;
+    }
     $('inspect-bar').hidden = particleMode || Boolean(result.mechanism);
     const effectorSelect = $('effector-select');
     if (effectorSelect) effectorSelect.hidden = particleMode || topology !== 'serial';
@@ -359,16 +362,28 @@
     const solverSel = $('ik-solver-select');
     if (solverSel) solverSel.hidden = particleMode || topology !== 'serial';
     const demoBtn = $('demo-motion-toggle');
-    if (demoBtn) demoBtn.hidden = particleMode || topology === 'parallel';
+    if (demoBtn) {
+      demoBtn.hidden = particleMode || topology === 'parallel';
+      if (demoMotionFrame === undefined) {
+        demoBtn.textContent = engineering.axialActive ? '重画六边形' : '自动演示';
+        demoBtn.title = engineering.axialActive ? '从起点重新绘制六边形 (D)' : '启动 3D 空间 8 字形自动追踪演示 (D)';
+      }
+    }
     const trailBtn = $('trail-toggle');
     if (trailBtn) trailBtn.hidden = particleMode;
     const trailClearBtn = $('trail-clear');
     if (trailClearBtn) trailClearBtn.hidden = particleMode || !trailEnabled;
 
-    if (!particleMode && trailEnabled && currentReport?.positionMm) {
+    if (!particleMode && trailEnabled && currentReport?.positionMm && !result.axialStroke) {
       view.pushTrailPoint?.(currentReport.positionMm);
     }
     updateTelemetryHud();
+    $('robot-view').parentElement.classList.toggle('axial-stage', Boolean(result.axialStroke));
+    if (result.axialStroke) {
+      $('hud-mode-badge').dataset.mode = 'demo';
+      $('hud-mode-badge').textContent = 'AXIAL · 6R';
+      $('hud-solver-text').textContent = 'RoboLab 六边形 · 98 mm';
+    }
     const gizmoBtn = $('gizmo-toggle');
     if (gizmoBtn) gizmoBtn.hidden = particleMode || topology === 'parallel';
     const ellipBtn = $('ellipsoid-toggle');
@@ -1227,6 +1242,15 @@
   poseMatrixEl?.addEventListener('pointerleave', () => setMatrixColHighlight(''));
 
   // Phase 4: Industrial Robot Preset Gallery
+  function prepareAxialView() {
+    workspaceVisible = false;
+    $('workspace-toggle').setAttribute('aria-pressed', 'false');
+    if (particleMode) $('particle-toggle').click();
+    if (ellipsoidEnabled) $('ellipsoid-toggle').click();
+    if (gizmoEnabled) $('gizmo-toggle').click();
+    if (!trailEnabled) $('trail-toggle').click();
+  }
+
   const presetSelect = $('preset-select');
   const presetNote = $('preset-note');
   if (presetSelect && typeof StudioPresets !== 'undefined') {
@@ -1238,12 +1262,24 @@
     } else if (presetNote && allPresets[0]) {
       presetNote.textContent = allPresets[0].note;
     }
-    presetSelect.addEventListener('change', () => {
+    let request = 0;
+    async function applyPreset() {
       const preset = StudioPresets.get(presetSelect.value);
       if (!preset) return;
+      const ticket = ++request;
       engineering.interrupt();
       stopCutScan();
       stopDemoMotion();
+      if (preset.id === 'axial') {
+        if (view.engine === 'webgl') {
+          presetNote.textContent = '正在载入 AXIAL 六轴臂…';
+          $('hud-solver-text').textContent = presetNote.textContent;
+          const ready = await StudioAxial.load();
+          if (request !== ticket || presetSelect.value !== 'axial') return;
+          if (!ready) preset.note = '影片外壳未载入，使用通用六轴模型演示。';
+        }
+        prepareAxialView();
+      }
       view.clearTrail?.();
       lastIkStats = null;
       referencePosition = null;
@@ -1273,6 +1309,20 @@
       $('closure-details').open = Boolean(mechanisms[topology]);
       renderConfiguration(false);
       renderPose(true);
+      if (preset.id === 'axial') {
+        engineering.axial(preset);
+        const rect = $('robot-view').getBoundingClientRect();
+        const header = document.querySelector('.workbench-header').offsetHeight + 8;
+        if (rect.bottom > innerHeight || rect.top < header) {
+          const top = Math.max(header, (innerHeight + header - rect.height) / 2);
+          window.scrollBy({ top: rect.top - top, behavior: 'instant' });
+        }
+      }
+    }
+    presetSelect.addEventListener('change', applyPreset);
+    $('axial-demo').addEventListener('click', () => {
+      presetSelect.value = 'axial';
+      applyPreset();
     });
   }
 
@@ -1321,10 +1371,17 @@
   });
 
   $('trail-clear')?.addEventListener('click', () => {
+    engineering.clearStroke();
     view.clearTrail?.();
   });
 
   $('demo-motion-toggle')?.addEventListener('click', () => {
+    if (engineering.axialActive) {
+      if (!trailEnabled) $('trail-toggle').click();
+      $('track-rewind').click();
+      $('track-play').click();
+      return;
+    }
     if (demoMotionFrame !== undefined) stopDemoMotion();
     else startDemoMotion();
   });
@@ -1339,9 +1396,12 @@
     $('urdf-file-input')?.click();
   });
 
-  function replaceArm(joints, effector, note) {
+  function replaceArm(joints, effector, note, recording) {
     stopCutScan();
     stopDemoMotion();
+    const axial = StudioPresets.isAxial(joints) && effector === 'laser';
+    const film = axial && recording === StudioPresets.get('axial').csv;
+    if (film) prepareAxialView();
     view.clearTrail?.();
     topology = 'serial';
     model = configurations.serial;
@@ -1352,8 +1412,14 @@
     $('effector-select').value = effector;
     view.setEffector?.(effector);
     markCustomPreset(note);
+    if (film) presetSelect.value = 'axial';
     renderConfiguration(false);
     renderPose(true);
+    if (axial && view.engine === 'webgl' && typeof AxialMeshes === 'undefined') {
+      StudioAxial.load().then(ready => {
+        if (ready && topology === 'serial' && model.wrist === joints) renderPose(false);
+      });
+    }
   }
 
   const engineering = createEngineeringUI({
@@ -1403,7 +1469,10 @@
     reader.readAsText(file);
   });
 
-  if (!incomingHandoffNote && new URLSearchParams(location.search).get('example') === 'workcell') {
+  const example = !incomingHandoffNote && new URLSearchParams(location.search).get('example');
+  if (example === 'axial') {
+    $('axial-demo').click();
+  } else if (example === 'workcell') {
     workspaceVisible = false;
     $('workspace-toggle').setAttribute('aria-pressed', 'false');
     engineering.demo();
